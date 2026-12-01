@@ -76,6 +76,12 @@ provider "azurerm" {
     }
   }
   subscription_id = var.subscription_id
+
+  # scripts/self-deploy.sh registers every provider this config needs (Step 1)
+  # as the admin running it. Terraform runs as the deployer SP, which only has
+  # Owner on one resource group and can't register providers, so azurerm's own
+  # "core" auto-registration fails with 403 on a brand-new subscription.
+  resource_provider_registrations = "none"
 }
 
 # No provider "azuread" {} here — nothing under bootstrap/cluster/platform's

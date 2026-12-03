@@ -82,6 +82,10 @@ provider "azurerm" {
     }
   }
   subscription_id = var.subscription_id
+
+  # Same as ../providers.tf: self-deploy.sh registers the providers, and the
+  # resource-group-scoped deployer SP can't.
+  resource_provider_registrations = "none"
 }
 
 provider "azuread" {}

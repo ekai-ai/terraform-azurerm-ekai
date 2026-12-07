@@ -58,8 +58,22 @@ resource "helm_release" "argocd" {
       value = var.argocd_ingress_host
     },
 
+    # The chart's server.ingress.tls is an on/off switch that always names the
+    # secret argocd-server-tls; setting tls[0].secretName just turned it on and
+    # dropped our name, so nginx served its fake cert. extraTls is the chart's
+    # slot for a custom secret (same as terraform-google-ekai's argocd module).
     {
-      name  = "server.ingress.tls[0].secretName"
+      name  = "server.ingress.tls"
+      value = "false"
+    },
+
+    {
+      name  = "server.ingress.extraTls[0].hosts[0]"
+      value = var.argocd_ingress_host
+    },
+
+    {
+      name  = "server.ingress.extraTls[0].secretName"
       value = var.tls_name
     },
 

@@ -6,7 +6,8 @@ output "kube_config" {
   value = azurerm_kubernetes_cluster.aks.kube_config
 }
 output "client_id" {
-  value = azurerm_user_assigned_identity.cert_manager_uami.client_id
+  description = "cert-manager's managed identity client ID. Null when cert_manager_enabled = false."
+  value       = one(azurerm_user_assigned_identity.cert_manager_uami[*].client_id)
 }
 output "client_certificate" {
   value = azurerm_kubernetes_cluster.aks.kube_config[0].client_certificate

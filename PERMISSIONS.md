@@ -66,6 +66,31 @@ only ever be granted at subscription scope or higher. Rather than hand the
 deployer SP a broad built-in role at that scope, `self-deploy.sh` creates
 this two-Action custom role and grants only that.
 
+## Your certificate in Key Vault (`tls.source = "key_vault"`)
+
+The cluster reads the certificate with ESO's managed identity, which needs
+**Key Vault Secrets User** on that one certificate's secret (a certificate's
+private key is served from the secret of the same name) — nothing else in
+the vault. Terraform creates that role assignment, but the deployer SP has no
+rights in your vault, so `self-deploy.sh` (as you) first grants it:
+
+```
+Role Based Access Control Administrator   # scope: <vault ID>/secrets/<certificate name>
+  condition: may only assign or remove Key Vault Secrets User
+```
+
+So the deployer SP can grant read access to that certificate and nothing
+more — not other roles, not other secrets. For this, your own account needs
+Owner or User Access Administrator on the vault. If someone else administers
+it, `self-deploy.sh` prints the exact command for them and stops; re-run it
+once they've run it. `self-deploy-destroy.sh` removes the grant after the
+destroy (which removes ESO's).
+
+The vault must use the Azure RBAC permission model: role assignments do
+nothing in a vault still on access policies. `preflight.sh` checks this, and
+that the vault is in the subscription's Entra tenant, before anything is
+created.
+
 ## Where each permission is used
 
 | Permission | Where | Why |
@@ -76,7 +101,9 @@ this two-Action custom role and grants only that.
 | | `self-deploy.sh` Step 3 | `az ad sp create-for-rbac` / `credential reset` for the deployer SP (Entra default setting, not this RBAC role, is what actually gates this — see above) |
 | | `self-deploy.sh` Step 3 | `az role assignment create` granting the deployer SP `Owner` on the resource group |
 | | `self-deploy.sh` Step 3 (optional) | `az role definition create` + `az role assignment create` for the Key Vault purge role, subscription scope, only when `purge_vault_on_destroy = true` |
+| `Owner`/`User Access Administrator` (bootstrapping identity, your certificate's Key Vault) | `self-deploy.sh` Step 3, `self-deploy-destroy.sh` (`tls.source = "key_vault"` only) | granting, and later removing, the deployer SP's conditional Role Based Access Control Administrator on the certificate |
 | `Owner` (deployer SP, one resource group) | both Terraform applies (`examples/self-deploy/{root,cicd}`) | everything the repo provisions: VNet, AKS, PostgreSQL, Key Vault + its RBAC, ACR + AcrPull, DNS zone, the UAMIs for ESO/cert-manager, ArgoCD, ... |
+| Role Based Access Control Administrator, conditional (deployer SP, one certificate, optional) | root Terraform apply/destroy (`tls.source = "key_vault"` only) | creating and removing ESO's Key Vault Secrets User assignment on that certificate |
 | Key Vault purge role (deployer SP, subscription, optional) | `terraform destroy` via the `azurerm` provider's `purge_soft_delete_on_destroy` feature flag | purges the soft-deleted vault immediately on destroy instead of leaving it in Azure's normal 7-day soft-delete window |
 
 ## Why Owner, not a narrower custom role, for the bootstrapping identity

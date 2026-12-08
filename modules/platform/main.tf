@@ -7,6 +7,7 @@
 
 locals {
   self_service = var.cicd_provider == "none"
+  letsencrypt  = var.tls.source == "letsencrypt"
 
   common_tags = merge(var.tags, {
     env       = var.env_name
@@ -46,8 +47,14 @@ module "nginx_ingress" {
   source = "../nginx_ingress"
 }
 
-# ── cert-manager (DNS01 via Azure DNS Contributor UAMI) ─────────────────────
+# ── Wildcard TLS certificate ────────────────────────────────────────────────
+# One of two sources, picked by var.tls.source. Both produce the same secret
+# (var.tls_name), which reflector copies into the app and ArgoCD namespaces.
+#
+# Let's Encrypt: cert-manager, DNS01 via the Azure DNS Contributor UAMI.
 module "cert-manager" {
+  count = local.letsencrypt ? 1 : 0
+
   source              = "../cert-manager"
   resource_group_name = var.resource_group_name
   subscription_id     = var.subscription_id
@@ -55,9 +62,46 @@ module "cert-manager" {
   dns_zone            = var.dns_zone
   tls_name            = var.tls_name
   namespace           = var.namespace
+  argocd_namespace    = var.argocd_namespace
   acme_email          = var.acme_email
   cluster_issuer_name = var.cluster_issuer_name
+  chart_version       = var.charts.cert_manager
   depends_on          = [module.nginx_ingress]
+}
+
+# The client's own certificate, from their Key Vault or from files.
+module "tls_secret" {
+  count = local.letsencrypt ? 0 : 1
+
+  source                     = "../tls_secret"
+  certificate_source         = var.tls.source
+  tls_name                   = var.tls_name
+  target_namespaces          = [var.namespace, var.argocd_namespace]
+  certificate_pem            = try(var.tls_certificate.certificate_pem, null)
+  private_key_pem            = try(var.tls_certificate.private_key_pem, null)
+  key_vault_id               = var.tls.key_vault_id
+  key_vault_certificate_name = var.tls.key_vault_certificate_name
+  eso_principal_id           = var.eso_principal_id
+  tenant_id                  = var.tenant_id
+  depends_on                 = [module.external_secrets]
+}
+
+module "reflector" {
+  source        = "../reflector"
+  chart_version = var.charts.reflector
+  depends_on    = [module.nginx_ingress]
+}
+
+# Existing installs: cert-manager was a single module instance, and reflector
+# lived inside it. Without these, Terraform would reinstall both.
+moved {
+  from = module.cert-manager
+  to   = module.cert-manager[0]
+}
+
+moved {
+  from = module.cert-manager.helm_release.reflector
+  to   = module.reflector.helm_release.reflector
 }
 
 # ── Reloader — auto-restart pods when their Secret/ConfigMap changes ───────
@@ -88,7 +132,8 @@ module "argocd" {
   argocd_ingress_host          = var.argocd_ingress_host
   argocd_namespace             = var.argocd_namespace
   tls_name                     = var.tls_name
-  depends_on                   = [module.nginx_ingress, module.cert-manager]
+  chart_version                = var.charts.argo_cd
+  depends_on                   = [module.nginx_ingress, module.cert-manager, module.tls_secret]
 }
 
 # ── Redis (Bitnami's own image -- no ACR mirror needed, see modules/redis's

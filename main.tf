@@ -49,6 +49,9 @@ locals {
 
   tls_name            = coalesce(var.tls_name, "${var.env_name}-ekai-wildcard-tls")
   argocd_ingress_host = coalesce(var.argocd_ingress_host, "argocd.${var.dns_zone}")
+
+  cluster_name                 = coalesce(var.cluster_name, "ekai-saas-aks-${var.env_name}")
+  log_analytics_workspace_name = coalesce(var.log_analytics_workspace_name, "ekaiaksworkspace-${var.env_name}")
 }
 
 data "azurerm_client_config" "current" {}
@@ -76,7 +79,7 @@ module "cluster" {
   pri_sub_1_cidr                      = var.pri_sub_1_cidr
   pri_sub_2_cidr                      = var.pri_sub_2_cidr
   pri_sub_3_cidr                      = var.pri_sub_3_cidr
-  cluster_name                        = var.cluster_name
+  cluster_name                        = local.cluster_name
   cluster_version                     = var.cluster_version
   sku_tier                            = var.sku_tier
   zones                               = var.zones
@@ -86,7 +89,7 @@ module "cluster" {
   app_vm_size                         = var.app_vm_size
   app_node_pool_min_count             = var.app_node_pool_min_count
   app_node_pool_max_count             = var.app_node_pool_max_count
-  log_analytics_workspace_name        = var.log_analytics_workspace_name
+  log_analytics_workspace_name        = local.log_analytics_workspace_name
   postgresql_version                  = var.postgresql_version
   postgres_flexible_server_sku_name   = var.postgres_flexible_server_sku_name
   postgres_flexible_server_storage_mb = var.postgres_flexible_server_storage_mb
@@ -97,6 +100,7 @@ module "cluster" {
   rbac_principal_ids                  = var.rbac_principal_ids
   cicd_provider                       = var.cicd_provider
   dns_zone                            = var.dns_zone
+  cert_manager_enabled                = var.tls.source == "letsencrypt"
   create_acr                          = var.create_acr
   existing_acr_name                   = var.existing_acr_name
   tags                                = var.tags
@@ -117,8 +121,11 @@ module "platform" {
   argocd_ingress_host          = local.argocd_ingress_host
   dns_zone                     = var.dns_zone
   tls_name                     = local.tls_name
+  tls                          = var.tls
+  tls_certificate              = var.tls_certificate
   acme_email                   = var.acme_email
   cluster_issuer_name          = var.cluster_issuer_name
+  charts                       = var.charts
   redis_namespace              = var.redis_namespace
   redis_chart_version          = var.redis_chart_version
   reloader_chart_version       = var.reloader_chart_version
@@ -144,6 +151,7 @@ module "platform" {
   key_vault_name              = module.cluster.key_vault_name
   tenant_id                   = module.cluster.tenant_id
   eso_app_client_id           = module.cluster.eso_app_client_id
+  eso_principal_id            = module.cluster.eso_principal_id
   cert_manager_uami_client_id = module.cluster.cert_manager_uami_client_id
   postgres_fqdn               = module.cluster.postgres_fqdn
   backend_db_username         = module.cluster.backend_db_username

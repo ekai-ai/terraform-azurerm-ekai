@@ -17,7 +17,7 @@ jobs:
         dir: [., examples/self-deploy/root, examples/self-deploy/cicd]
         # The oldest Terraform README.md supports, plus the current release.
         # The oldest one is what catches config only newer versions accept.
-        terraform: ["1.7.5", "1.17.2"]
+        terraform: ["1.9.8", "1.17.2"]
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
@@ -28,12 +28,41 @@ jobs:
       - run: terraform validate
         working-directory: ${{ matrix.dir }}
 
+  # tests/*.tftest.hcl: plans and mocked applies of every tls.source -- no
+  # Azure credentials needed.
+  terraform-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        terraform: ["1.9.8", "1.17.2"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ matrix.terraform }}
+      - run: terraform init -backend=false -input=false
+      - run: terraform test
+
+  terraform-fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+      - run: terraform fmt -check -recursive -diff
+
   bash-syntax:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: |
-          for f in scripts/*.sh; do bash -n "$f"; done
+          for f in scripts/*.sh scripts/lib/*.sh; do bash -n "$f"; done
+      # Preinstalled on GitHub's Ubuntu runners. -x follows the scripts'
+      # `source` lines into scripts/lib (see .shellcheckrc); warnings and
+      # errors fail the job, style suggestions don't.
+      - run: shellcheck -x -S warning scripts/*.sh scripts/lib/*.sh
 
   tflint:
     runs-on: ubuntu-latest

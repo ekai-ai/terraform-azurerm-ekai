@@ -149,13 +149,15 @@ variable "aws_ecr_secret_access_key" {
 # ═══════════════════════════════════════════════════════════════════════════
 
 variable "existing_image_registry_base_url" {
-  type    = string
-  default = ""
+  description = "Registry the app images are pulled from -- Ekai's public one unless you mirror the images."
+  type        = string
+  default     = "public.ecr.aws/s7m9t1b0"
 }
 
 variable "helm_chart_repo_url" {
-  type    = string
-  default = ""
+  description = "OCI registry the ekai-saas chart is pulled from (no oci:// prefix) -- Ekai's public one unless you mirror the chart."
+  type        = string
+  default     = "public.ecr.aws/s7m9t1b0/ekai-helm"
 }
 
 variable "helm_chart_version" {

@@ -82,6 +82,7 @@ module "aks" {
   app_node_pool_min_count    = var.app_node_pool_min_count
   app_node_pool_max_count    = var.app_node_pool_max_count
   dns_zone                   = var.dns_zone
+  cert_manager_enabled       = var.cert_manager_enabled
   env_name                   = var.env_name
   tags                       = local.common_tags
   # Explicit dependency on the propagation wait — the implicit one via

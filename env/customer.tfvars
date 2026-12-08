@@ -49,15 +49,18 @@ pri_sub_1_cidr   = "10.0.4.0/22"
 pri_sub_2_cidr   = "10.0.8.0/22"
 pri_sub_3_cidr   = "10.0.16.0/22"
 
-cluster_name    = "ekai-saas-aks-customer"
-cluster_version = "1.34.1"
+cluster_name = "ekai-saas-aks-customer"
+# cluster_version is left unset: the cluster gets AKS's default Kubernetes
+# version for the region when it's created (a pinned version eventually
+# leaves AKS's supported list and new installs fail). Later changes are
+# ignored either way -- upgrade the cluster in AKS itself.
 # Dsv5 family (AMD), not a B-series Burstable size -- Burstable is CPU-credit
 # based and not appropriate for a continuously-loaded production node pool
 # (Microsoft's own guidance scopes B-series to dev/test and intermittent
 # workloads). Dsv5 also has a genuine self-service quota path; some
 # Burstable families are flagged by Azure as legacy and refuse quota
 # increases outright (confirmed live against a real subscription).
-vm_size         = "Standard_D2as_v5"
+vm_size = "Standard_D2as_v5"
 
 # zones defaults to ["1", "2", "3"] (all node pools spread across all three)
 # -- not every Azure region (or every individual subscription within a
@@ -134,7 +137,8 @@ argocd_namespace = "argocd"
 # is otherwise hardcoded to us-east-1 (and non-self-service resets it on
 # every apply), and there is no EKAI_BUCKET placeholder.
 
-# Let's Encrypt registration email. cluster_issuer_name defaults to
+# TLS certificate for *.<dns_zone>. By default Let's Encrypt issues and
+# renews it, registered with acme_email below. cluster_issuer_name defaults to
 # "letsencrypt-prod" (a real, browser-trusted cert) -- left unset here. Only
 # override it to "letsencrypt-staging" in a throwaway test env's own tfvars,
 # to avoid burning the production rate limit (5 duplicate certs/week per
@@ -143,6 +147,21 @@ argocd_namespace = "argocd"
 # stand-in Terraform will silently accept. Set this to a real address before
 # applying (Terraform's own validation rejects REPLACE_ME/empty/malformed).
 acme_email = "REPLACE_ME"
+
+# Or bring your own certificate (acme_email is then ignored, and Let's
+# Encrypt isn't installed) -- see the README's "TLS certificate" section.
+# From your Azure Key Vault:
+# tls = {
+#   source                     = "key_vault"
+#   key_vault_id               = "/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<vault>"
+#   key_vault_certificate_name = "<certificate name>"
+# }
+# Or from files, relative to the repo root:
+# tls = {
+#   source    = "file"
+#   cert_file = "env/customer-tls/fullchain.pem" # the certificate, then its intermediate certificate(s)
+#   key_file  = "env/customer-tls/privkey.pem"   # its private key, unencrypted
+# }
 
 # ─── cicd/ (separate apply) — self-service mode ────────────────────────────────
 # cicd_provider = "none" is the entire point of this file: no GitHub Actions

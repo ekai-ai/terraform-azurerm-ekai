@@ -88,7 +88,7 @@ cfg_path() {
   local p
   p=$(cfg_get "$1")
   [[ -n "${p}" ]] || return 0
-  [[ "${p}" == "~/"* ]] && p="${HOME}/${p#"~/"}"
+  [[ "${p}" == \~/* ]] && p="${HOME}/${p#\~/}"
   if [[ "${p}" == /* ]]; then
     echo "${p}"
   else

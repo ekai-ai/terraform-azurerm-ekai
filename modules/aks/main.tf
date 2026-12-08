@@ -87,13 +87,13 @@ resource "azurerm_kubernetes_cluster" "aks" {
 
   # Azure File CSI driver -- ERD's shared workspace (erd/erd-worker/
   # document-worker/profile-worker) is backed by an azurefile-csi
-  # ReadWriteMany PVC (the ekai-saas chart's "azureFile" workspace type,
-  # >= chart 0.1.16 -- see terraform-azurerm-ekai's cicd module's
-  # self_service_helm_values), not a ReadWriteOnce Azure Disk PVC, to avoid
-  # the single-node-attach deadlock when those pods land on different nodes
-  # (same class of bug GCP/AWS hit with their own default storage and fixed
-  # with GCS FUSE / EFS respectively). Declared explicitly, not relying on
-  # AKS's own default for this, matching GCP's gke module's identical
+  # ReadWriteMany PVC (the ekai-saas chart's "pvc" workspace type with
+  # accessMode ReadWriteMany, >= chart 0.2.0 -- see terraform-azurerm-ekai's
+  # cicd module's self_service_helm_values), not a ReadWriteOnce Azure Disk
+  # PVC, to avoid the single-node-attach deadlock when those pods land on
+  # different nodes (same class of bug GCP/AWS hit with their own default
+  # storage and fixed with Filestore / EFS respectively).
+  # Declared explicitly, not relying on AKS's own default for this, matching GCP's gke module's identical
   # reasoning for its gcs_fuse_csi_driver_config block ("so Terraform
   # doesn't treat this as unmanaged drift and disable it on a future
   # apply") -- not live-verified against a real AKS cluster that omitting

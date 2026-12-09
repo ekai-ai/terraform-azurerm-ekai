@@ -112,6 +112,7 @@ resource "helm_release" "argocd_image_updater" {
   namespace       = kubernetes_namespace.argocd.metadata[0].name
   chart           = "argocd-image-updater"
   repository      = "https://argoproj.github.io/argo-helm"
+  version         = var.image_updater_chart_version
   timeout         = 1800
   cleanup_on_fail = true
 

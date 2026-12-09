@@ -148,20 +148,9 @@ argocd_namespace = "argocd"
 # applying (Terraform's own validation rejects REPLACE_ME/empty/malformed).
 acme_email = "REPLACE_ME"
 
-# Or bring your own certificate (acme_email is then ignored, and Let's
-# Encrypt isn't installed) -- see the README's "TLS certificate" section.
-# From your Azure Key Vault:
-# tls = {
-#   source                     = "key_vault"
-#   key_vault_id               = "/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<vault>"
-#   key_vault_certificate_name = "<certificate name>"
-# }
-# Or from files, relative to the repo root:
-# tls = {
-#   source    = "file"
-#   cert_file = "env/customer-tls/fullchain.pem" # the certificate, then its intermediate certificate(s)
-#   key_file  = "env/customer-tls/privkey.pem"   # its private key, unencrypted
-# }
+# To use your own certificate (from your Azure Key Vault or from files)
+# instead, add a `tls` setting -- the README's "TLS certificate" section shows
+# both. acme_email is then ignored and Let's Encrypt isn't installed.
 
 # ─── cicd/ (separate apply) — self-service mode ────────────────────────────────
 # cicd_provider = "none" is the entire point of this file: no GitHub Actions

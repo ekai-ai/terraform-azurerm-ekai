@@ -15,15 +15,16 @@
 # part of this root anymore. See main.tf's file header for the full reasoning
 # on why cicd stays a separate apply.
 #
-# required_version — >= 1.9, the minimum README.md lists: variable
-# validations here check one variable against another (acme_email is only
-# required when tls.source = "letsencrypt"), which Terraform 1.9 added. The
-# submodules only need 1.5. CI validates and tests with 1.9.8 so this stays
-# true.
+# required_version — ~> 1.9 (1.9 or any later 1.x), the minimum README.md
+# lists: variable validations here check one variable against another
+# (acme_email is only required when tls.source = "letsencrypt"), which
+# Terraform 1.9 added. Every module in the repo carries the same constraint,
+# so a Terraform 2.x can't be picked up unnoticed. CI validates and tests with
+# 1.9.8 and the current 1.x.
 # ──────────────────────────────────────────────────────────────────────────────
 
 terraform {
-  required_version = ">= 1.9"
+  required_version = "~> 1.9"
 
   # No backend block here — this directory is a reusable Terraform module
   # (a plain relative `source` for anyone using this repo directly), not a

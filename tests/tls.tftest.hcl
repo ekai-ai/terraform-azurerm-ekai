@@ -205,3 +205,25 @@ run "dns_zone_must_be_a_domain" {
 
   expect_failures = [var.dns_zone]
 }
+
+run "subscription_id_must_be_a_guid" {
+  command = plan
+
+  variables {
+    subscription_id = "my-subscription"
+  }
+
+  expect_failures = [var.subscription_id]
+}
+
+run "chart_versions_must_be_complete" {
+  command = plan
+
+  variables {
+    charts = {
+      argo_cd = "10.20"
+    }
+  }
+
+  expect_failures = [var.charts]
+}

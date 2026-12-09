@@ -44,7 +44,8 @@ locals {
 
 # ── nginx-ingress (provides cluster LB IP for everything else) ──────────────
 module "nginx_ingress" {
-  source = "../nginx_ingress"
+  source        = "../nginx_ingress"
+  chart_version = var.charts.ingress_nginx
 }
 
 # ── Wildcard TLS certificate ────────────────────────────────────────────────
@@ -92,18 +93,6 @@ module "reflector" {
   depends_on    = [module.nginx_ingress]
 }
 
-# Existing installs: cert-manager was a single module instance, and reflector
-# lived inside it. Without these, Terraform would reinstall both.
-moved {
-  from = module.cert-manager
-  to   = module.cert-manager[0]
-}
-
-moved {
-  from = module.cert-manager.helm_release.reflector
-  to   = module.reflector.helm_release.reflector
-}
-
 # ── Reloader — auto-restart pods when their Secret/ConfigMap changes ───────
 # Without this, env-var updates pushed to Azure KV → ESO-synced K8s Secrets
 # wouldn't propagate to running pods until manual `kubectl rollout restart`.
@@ -133,6 +122,7 @@ module "argocd" {
   argocd_namespace             = var.argocd_namespace
   tls_name                     = var.tls_name
   chart_version                = var.charts.argo_cd
+  image_updater_chart_version  = var.charts.argocd_image_updater
   depends_on                   = [module.nginx_ingress, module.cert-manager, module.tls_secret]
 }
 

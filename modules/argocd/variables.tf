@@ -23,3 +23,8 @@ variable "chart_version" {
   description = "argoproj/argo-cd Helm chart version."
   type        = string
 }
+
+variable "image_updater_chart_version" {
+  description = "argoproj/argocd-image-updater Helm chart version."
+  type        = string
+}

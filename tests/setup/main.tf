@@ -1,7 +1,7 @@
 # Test helper: a throwaway self-signed certificate for the tls.source = "file"
 # tests, generated at test time so no key is ever committed.
 terraform {
-  required_version = ">= 1.5"
+  required_version = "~> 1.9"
 
   required_providers {
     tls = {

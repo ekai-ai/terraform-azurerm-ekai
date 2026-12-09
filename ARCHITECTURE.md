@@ -290,7 +290,7 @@ files identically.
 | `argocd_admin_password_hashed` | `""` | Bcrypt hash; ignored for self-service (generated directly instead) |
 | `acme_email` | `null` — required for Let's Encrypt | Let's Encrypt registration email — ACME account registration fails without a real one. Ignored for your own certificate |
 | `cluster_issuer_name` | `"letsencrypt-prod"` | Switch to `"letsencrypt-staging"` in throwaway test envs to avoid the production rate limit (5 duplicate certs/week per domain) |
-| `charts` | argo-cd `10.20.4`, cert-manager `1.14.2`, reflector `10.0.81` | Pinned chart versions (`argo_cd`, `cert_manager`, `reflector`) — change one only to upgrade that chart |
+| `charts` | argo-cd `10.20.4`, argocd-image-updater `1.5.1`, cert-manager `1.14.2`, ingress-nginx `4.15.1`, reflector `10.0.81` | Pinned chart versions (`argo_cd`, `argocd_image_updater`, `cert_manager`, `ingress_nginx`, `reflector`) — an unpinned chart would move to the newest release on the next apply; change one only to upgrade that chart |
 | `eso_chart_version` | `"0.10.7"` | External Secrets Operator chart version |
 | `redis_namespace` / `redis_chart_version` | `"redis"` / `"24.1.0"` | Redis namespace + Bitnami chart version — always deployed, no toggle (ERD/KEDA need it) |
 | `redis_replica_count` | `3` | Redis read-replica pod count |
@@ -306,9 +306,9 @@ files identically.
 | Variable | Default | What it controls |
 |---|---|---|
 | `shared_service_account_name` | `"ekai-app-sa"` | ServiceAccount every service runs as — must match the `ekai-saas` chart's `serviceAccountName` |
-| `existing_image_registry_base_url` | `"public.ecr.aws/s7m9t1b0"` | Where container images are pulled from — also the chart's `imageRegistry` |
+| `existing_image_registry_base_url` | `null` → `"public.ecr.aws/s7m9t1b0"` | Where container images are pulled from — also the chart's `imageRegistry`. Only with `cicd_provider = "none"` |
 | `image_tag` | `"latest"` | Image tag deployed — passed through as the chart's `imageTag` |
-| `helm_chart_repo_url` | `"public.ecr.aws/s7m9t1b0/ekai-helm"` | OCI registry the `ekai-saas` chart is published to — bare host+path, no `oci://` prefix |
+| `helm_chart_repo_url` | `null` → `"public.ecr.aws/s7m9t1b0/ekai-helm"` | OCI registry the `ekai-saas` chart is published to — bare host+path, no `oci://` prefix. Only with `cicd_provider = "none"` |
 | `helm_chart_version` | `"*"` | Chart version — `"*"` auto-tracks latest via ArgoCD, no apply needed per release |
 | `ingress_class_name` | `"nginx"` | Ingress controller class |
 

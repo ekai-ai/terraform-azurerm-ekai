@@ -10,9 +10,9 @@
 # ──────────────────────────────────────────────────────────────────────────────
 
 terraform {
-  # Same minimum as examples/self-deploy/root -- both run from the same
+  # Same constraint as examples/self-deploy/root -- both run from the same
   # settings file, with the same Terraform.
-  required_version = ">= 1.9"
+  required_version = "~> 1.9"
 
   # Partial backend config — provide per-environment via -backend-config flag.
   # Example:

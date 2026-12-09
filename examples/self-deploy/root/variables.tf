@@ -18,8 +18,13 @@ variable "subscription_id" {
   type        = string
 
   validation {
-    condition     = can(regex("^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", var.subscription_id)) && var.subscription_id != "00000000-0000-0000-0000-000000000000"
-    error_message = "subscription_id must be your Azure subscription's ID, not the template's 00000000-0000-0000-0000-000000000000 placeholder."
+    condition     = can(regex("^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", var.subscription_id))
+    error_message = "subscription_id isn't a subscription ID: it must be a GUID, 8-4-4-4-12 hex digits (e.g. 1b2c3d4e-0000-4a5b-8c9d-0123456789ab). Copy it from the Azure Portal (Subscriptions) or `az account show --query id -o tsv`."
+  }
+
+  validation {
+    condition     = var.subscription_id != "00000000-0000-0000-0000-000000000000"
+    error_message = "subscription_id is still the template's 00000000-0000-0000-0000-000000000000 placeholder. Set it to the ID of the subscription to deploy into."
   }
 }
 
@@ -344,14 +349,21 @@ variable "cluster_issuer_name" {
 }
 
 variable "charts" {
-  description = "Helm chart versions for the platform charts below. Pinned so every install and re-apply gets the version tested here; change one only to upgrade that chart on purpose."
+  description = "Helm chart versions for the platform charts below. Pinned so every install and re-apply gets the version tested here -- an unpinned chart moves to the newest release on the next apply. Change one only to upgrade that chart on purpose."
   type = object({
-    argo_cd      = optional(string, "10.20.4")
-    cert_manager = optional(string, "1.14.2")
-    reflector    = optional(string, "10.0.81")
+    argo_cd              = optional(string, "10.20.4")
+    argocd_image_updater = optional(string, "1.5.1")
+    cert_manager         = optional(string, "1.14.2")
+    ingress_nginx        = optional(string, "4.15.1")
+    reflector            = optional(string, "10.0.81")
   })
   default  = {}
   nullable = false
+
+  validation {
+    condition     = alltrue([for name, version in var.charts : can(regex("^v?[0-9]+\\.[0-9]+\\.[0-9]+", version))])
+    error_message = "Each charts version must be a full chart version, like \"10.20.4\". A partial one like \"10.20\" would only fail at apply, when Helm can't find it."
+  }
 }
 
 variable "redis_namespace" {

@@ -17,7 +17,7 @@ below.
 - [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli),
   authenticated (`az login`) — see [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md) for
   exactly what this identity needs
-- [Terraform](https://developer.hashicorp.com/terraform/install) >= 1.9
+- [Terraform](https://developer.hashicorp.com/terraform/install) 1.x, 1.9 or later
 - `kubectl`, `jq`, `dig`, `openssl`
 - A domain you can either delegate a subdomain of to Azure DNS, or that
   already has an Azure DNS zone
@@ -110,8 +110,10 @@ tls = {
 
 The vault must use the Azure RBAC permission model and be in the same Entra
 tenant as the subscription, and the certificate's private key must be
-exportable (Key Vault's default). If the vault's firewall is on, allow the
-cluster's outbound IP. `self-deploy.sh` gives the cluster read access to
+exportable (Key Vault's default). The cluster reaches the vault like any
+client: if the vault's firewall is on, allow the cluster's outbound IP; if its
+public access is off, the cluster needs a route to its private endpoint.
+`preflight.sh` warns about both. `self-deploy.sh` gives the cluster read access to
 that one certificate and nothing else in the vault; see
 [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md)
 for what that needs from you.

@@ -77,9 +77,15 @@ check_key_vault_certificate() {
   if [[ "${kv_tenant}" != "${my_tenant}" ]]; then
     tls_fail "${vault} is in another Entra tenant (${kv_tenant}). ESO's managed identity can only read vaults in this subscription's tenant (${my_tenant})."
   fi
-  if [[ "$(jq -r '.properties.publicNetworkAccess // "Enabled"' <<<"${kv_json}")" == "Disabled" ||
-    "$(jq -r '.properties.networkAcls.defaultAction // "Allow"' <<<"${kv_json}")" == "Deny" ]]; then
-    tls_warn "${vault}'s firewall is on. The cluster reads the certificate over the vault's public endpoint, so the vault has to allow the cluster's outbound IP (self-deploy.sh shows how to find it if the certificate doesn't sync)."
+  # The cluster reaches the vault like any client: over the public endpoint
+  # unless the vault has a private endpoint in a network the cluster can
+  # route to (with the vault's private DNS zone linked). Neither is
+  # something Terraform sets up for a vault it doesn't own, so warn rather
+  # than fail -- the client may well have that network in place.
+  if [[ "$(jq -r '.properties.publicNetworkAccess // "Enabled"' <<<"${kv_json}")" == "Disabled" ]]; then
+    tls_warn "${vault} has public network access disabled, so the cluster can only reach it through a private endpoint in a network the cluster is connected to, with the vault's private DNS zone linked. Without that, the certificate never syncs into the cluster."
+  elif [[ "$(jq -r '.properties.networkAcls.defaultAction // "Allow"' <<<"${kv_json}")" == "Deny" ]]; then
+    tls_warn "${vault}'s firewall is on. The cluster reads the certificate over the vault's public endpoint, so the firewall has to allow the cluster's outbound IP (self-deploy.sh shows how to find it if the certificate doesn't sync)."
   fi
 
   if cert_json=$(az keyvault certificate show --vault-name "${vault}" --name "${cert_name}" -o json 2>"${tmp}/err"); then

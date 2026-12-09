@@ -81,9 +81,11 @@ Role Based Access Control Administrator   # scope: <vault ID>/secrets/<certifica
 
 So the deployer SP can grant read access to that certificate and nothing
 more — not other roles, not other secrets. For this, your own account needs
-Owner or User Access Administrator on the vault. If someone else administers
-it, `self-deploy.sh` prints the exact command for them and stops; re-run it
-once they've run it. `self-deploy-destroy.sh` removes the grant after the
+Owner or User Access Administrator on the vault; the subscription-scope Owner
+from section 1 already covers it when the vault is in the same subscription.
+If someone else administers it, `self-deploy.sh` prints the exact command for
+them and stops; re-run it once they've run it. Not needed at all with Let's
+Encrypt or a certificate file. `self-deploy-destroy.sh` removes the grant after the
 destroy (which removes ESO's).
 
 The vault must use the Azure RBAC permission model: role assignments do

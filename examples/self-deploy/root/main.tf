@@ -15,8 +15,9 @@
 
 terraform {
   # 1.9+ for the repo root's variable validations that check one variable
-  # against another (and 1.7+ for for_each on the import block below).
-  required_version = ">= 1.9"
+  # against another (and 1.7+ for for_each on the import block below); below
+  # 2.0, so a new major version can't change behaviour unnoticed.
+  required_version = "~> 1.9"
 
   # Partial backend config — provide per-environment via -backend-config flag.
   # Example:
@@ -122,10 +123,12 @@ module "infra" {
   acme_email                          = var.acme_email
   cluster_issuer_name                 = var.cluster_issuer_name
   charts                              = var.charts
+  # Each source gets only its own settings: a Key Vault ID left in the
+  # settings file after switching to another source is ignored, not passed on.
   tls = {
     source                     = var.tls.source
-    key_vault_id               = var.tls.key_vault_id
-    key_vault_certificate_name = var.tls.key_vault_certificate_name
+    key_vault_id               = var.tls.source == "key_vault" ? var.tls.key_vault_id : null
+    key_vault_certificate_name = var.tls.source == "key_vault" ? var.tls.key_vault_certificate_name : null
   }
   tls_certificate = var.tls.source == "file" ? {
     certificate_pem = try(file(local.tls_files.certificate_pem), null)

@@ -171,11 +171,13 @@ variable "eso_chart_version" {
 }
 
 variable "charts" {
-  description = "Helm chart versions for argo-cd, cert-manager and reflector -- see the root variable of the same name."
+  description = "Helm chart versions for the platform charts -- see the root variable of the same name."
   type = object({
-    argo_cd      = string
-    cert_manager = string
-    reflector    = string
+    argo_cd              = string
+    argocd_image_updater = string
+    cert_manager         = string
+    ingress_nginx        = string
+    reflector            = string
   })
 }
 

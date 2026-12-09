@@ -69,6 +69,11 @@ for bin in az kubectl jq dig terraform openssl; do
   command -v "$bin" >/dev/null 2>&1 || { echo "ERROR: '$bin' is required but not installed."; exit 1; }
 done
 
+# shell_quote <text>: <text> single-quoted for a command printed for someone
+# to paste -- a role condition's "!(" would otherwise set off bash's history
+# expansion ("event not found").
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
 # shellcheck source=lib/config.sh
 source "${SCRIPT_DIR}/lib/config.sh"
 # Exits with Terraform's own message if a setting is missing or invalid
@@ -206,7 +211,9 @@ echo
 echo "──── Step 3/5: Deployer Service Principal ──────────────────────────"
 SP_NAME="ekai-terraform-${ENV}"
 
-EXISTING_SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query '[0].id' -o tsv 2>/dev/null || echo "")
+# --display-name matches by prefix (ekai-terraform-prod would also find
+# ekai-terraform-prodeu), so the exact name is picked out of the results.
+EXISTING_SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].id" -o tsv 2>/dev/null || echo "")
 if [[ -n "${EXISTING_SP_ID}" && "${EXISTING_SP_ID}" != "null" ]]; then
   echo "==> Service principal ${SP_NAME} already exists — reusing (resetting its credential)."
   CRED_JSON=$(az ad sp credential reset --id "${EXISTING_SP_ID}" --years 2 -o json)
@@ -295,7 +302,7 @@ if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
       echo "  If someone else administers it, ask them to run this, then re-run this script:"
       echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
       echo "      --role \"Role Based Access Control Administrator\" --scope \"${TLS_KV_SCOPE}\" \\"
-      echo "      --condition \"${TLS_KV_CONDITION}\" --condition-version 2.0"
+      echo "      --condition $(shell_quote "${TLS_KV_CONDITION}") --condition-version 2.0"
       exit 1
     fi
     sleep $((attempt * 3))
@@ -651,14 +658,38 @@ fi
 # with no error anywhere -- nginx just silently falls back to its default
 # fake cert. Verify the live object, don't just trust the Helm release's
 # recorded values.
+#
+# A copy also has to come from the current source. After a tls.source
+# switch, the copies from the old source stay until reflector re-lists
+# (hourly): it doesn't copy into a namespace that already holds a copy of
+# something else, and once the old source is deleted it deletes those copies
+# without making new ones. So copies that still don't point at the current
+# source after a minute are deleted and reflector restarted, which copies
+# the current source straight away.
+reflected_from_source() {
+  [[ "$(kubectl get secret "${TLS_NAME}" -n "$1" -o jsonpath='{.metadata.annotations.reflector\.v1\.k8s\.emberstack\.com/reflects}' 2>/dev/null)" == "${TLS_NAMESPACE}/${TLS_NAME}" ]]
+}
 if [[ "${TLS_READY}" == "true" ]]; then
   ARGOCD_NAMESPACE=$(terraform output -raw argocd_namespace)
-  echo "==> Waiting for the reflected cert secret in ${ARGOCD_NAMESPACE} namespace..."
-  if kubectl wait --for=create "secret/${TLS_NAME}" -n "${ARGOCD_NAMESPACE}" --timeout=100s >/dev/null 2>&1; then
-    REFLECTED_READY=true
-  else
-    REFLECTED_READY=false
-  fi
+  APP_NAMESPACE=$(cfg_get namespace)
+  echo "==> Waiting for the certificate's copies in ${ARGOCD_NAMESPACE} and ${APP_NAMESPACE}..."
+  REFLECTED_READY=false
+  for attempt in $(seq 1 20); do
+    if reflected_from_source "${ARGOCD_NAMESPACE}" && reflected_from_source "${APP_NAMESPACE}"; then
+      REFLECTED_READY=true
+      break
+    fi
+    if [[ ${attempt} -eq 6 ]]; then
+      echo "  Copies from an earlier certificate source are in the way -- replacing them..."
+      for ns in "${ARGOCD_NAMESPACE}" "${APP_NAMESPACE}"; do
+        if ! reflected_from_source "${ns}"; then
+          kubectl delete secret "${TLS_NAME}" -n "${ns}" --ignore-not-found >/dev/null 2>&1 || true
+        fi
+      done
+      kubectl rollout restart deployment/reflector -n kube-system >/dev/null 2>&1 || true
+    fi
+    sleep 10
+  done
 
   if [[ "${REFLECTED_READY}" == "true" ]]; then
     CURRENT_SECRET_NAME=$(kubectl get ingress argocd-server -n "${ARGOCD_NAMESPACE}" -o jsonpath='{.spec.tls[0].secretName}' 2>/dev/null || true)
@@ -669,7 +700,8 @@ if [[ "${TLS_READY}" == "true" ]]; then
       echo "✓ ArgoCD Ingress now points at ${TLS_NAME}."
     fi
   else
-    echo "⚠ Reflected cert secret never appeared in ${ARGOCD_NAMESPACE} namespace -- ArgoCD URL will show cert errors."
+    echo "⚠ The certificate's copies in ${ARGOCD_NAMESPACE} and ${APP_NAMESPACE} still don't come from ${TLS_NAMESPACE}/${TLS_NAME}"
+    echo "  -- ArgoCD and the app will show certificate errors until they do."
     echo "  Check: kubectl get pods -n kube-system -l app.kubernetes.io/name=reflector"
   fi
 fi

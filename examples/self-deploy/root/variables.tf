@@ -351,7 +351,7 @@ variable "cluster_issuer_name" {
 variable "charts" {
   description = "Helm chart versions for the platform charts below. Pinned so every install and re-apply gets the version tested here -- an unpinned chart moves to the newest release on the next apply. Change one only to upgrade that chart on purpose."
   type = object({
-    argo_cd              = optional(string, "10.20.4")
+    argo_cd              = optional(string, "10.20.6")
     argocd_image_updater = optional(string, "1.5.1")
     cert_manager         = optional(string, "1.14.2")
     ingress_nginx        = optional(string, "4.15.1")

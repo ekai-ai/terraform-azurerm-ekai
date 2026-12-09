@@ -169,7 +169,7 @@ echo "✓ Terraform infrastructure destroyed for env=${ENV}."
 # steps below.
 if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
   TLS_KV_SCOPE="$(cfg_get tls.key_vault_id)/secrets/$(cfg_get tls.key_vault_certificate_name)"
-  SP_OBJECT_ID=$(az ad sp list --display-name "${SP_NAME}" --query '[0].id' -o tsv 2>/dev/null || echo "")
+  SP_OBJECT_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].id" -o tsv 2>/dev/null || echo "")
   if [[ -n "${SP_OBJECT_ID}" ]]; then
     echo
     if az role assignment delete --assignee "${SP_OBJECT_ID}" --role "Role Based Access Control Administrator" --scope "${TLS_KV_SCOPE}" >/dev/null 2>&1; then
@@ -249,10 +249,11 @@ if [[ "${CLEAN_SP}" =~ ^[Yy]$ ]]; then
     echo "    Entra app registrations (needs an Entra role, e.g. Application"
     echo "    Administrator, which a scoped deployer SP never has)."
     echo "    Run 'az login' with your admin account, then remove it with:"
-    echo "      az ad sp delete --id \$(az ad sp list --display-name ${SP_NAME} --query '[0].appId' -o tsv)"
+    echo "      az ad sp delete --id \$(az ad sp list --display-name ${SP_NAME} --query \"[?displayName=='${SP_NAME}'] | [0].appId\" -o tsv)"
     echo "    (leaving ${SECRETS_FILE} in place until then)"
   else
-    SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query '[0].appId' -o tsv 2>/dev/null || echo "")
+    # Exact name: --display-name alone matches by prefix.
+    SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].appId" -o tsv 2>/dev/null || echo "")
     if [[ -n "${SP_ID}" && "${SP_ID}" != "null" ]]; then
       az ad sp delete --id "${SP_ID}"
       echo "  Removed ${SP_NAME}."

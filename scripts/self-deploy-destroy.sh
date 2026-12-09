@@ -232,7 +232,9 @@ if [[ "${CLEAN_RG}" =~ ^[Yy]$ ]]; then
     # || true: az exits non-zero on exactly the AuthorizationFailed case
     # handled below, and under set -e that would end the script here --
     # skipping the deployer SP cleanup further down.
-    EXISTS_OUTPUT=$(az group exists --name "${RESOURCE_GROUP_NAME}" 2>&1) || true
+    # -o tsv: the user's own az output format (e.g. table) would never
+    # read "false".
+    EXISTS_OUTPUT=$(az group exists --name "${RESOURCE_GROUP_NAME}" -o tsv 2>&1) || true
     if [[ "${EXISTS_OUTPUT}" == "false" ]]; then
       echo "  ✓ ${RESOURCE_GROUP_NAME} deleted."
       DELETED=true

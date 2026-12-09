@@ -592,7 +592,8 @@ if cfg_bool manage_dns_zone; then
       read -rp "Press Enter once you've added it (Ctrl-C to do this later and re-run) " _ </dev/tty
       echo "==> Checking DNS delegation (this can take several minutes to propagate)..."
       for i in $(seq 1 40); do
-        RESOLVED=$(dig +short NS "${DNS_ZONE}" @8.8.8.8 2>/dev/null | sed 's/\.$//' | sort)
+        # || true: with pipefail, a dig timeout (exit 9) would end the script.
+        RESOLVED=$(dig +short NS "${DNS_ZONE}" @8.8.8.8 2>/dev/null | sed 's/\.$//' | sort || true)
         if [[ -n "${RESOLVED}" && "${RESOLVED}" == "${ZONE_NS}" ]]; then
           echo "✓ DNS delegation confirmed."
           break

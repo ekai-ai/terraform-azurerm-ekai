@@ -165,14 +165,31 @@ state backend, then runs both `terraform apply` commands for you after one
 confirmation (it creates real, billable Azure resources). It ends by
 checking the certificate the ingresses actually serve.
 
+Each apply is planned first. If the plan would delete or replace something
+whose data doesn't come back — the database, the Key Vault or its secrets,
+the generated passwords, the AKS cluster, the VNet, the DNS zone —
+`self-deploy.sh` stops and changes nothing. That usually means a setting was
+changed that can only be applied by recreating it; undo it, or re-run with
+`--allow-replace` if losing that data really is intended.
+
+The deployer Service Principal's `az` login and the cluster's kubeconfig stay
+in temporary files for the run: your own `az login` and `~/.kube/config` are
+left as they were.
+
 ## After a successful deploy
 
 Check the ArgoCD URL/password, Azure DNS nameservers, portal URL,
 and Key Vault name:
 
 ```bash
-terraform output -C examples/self-deploy/root
-terraform output -C examples/self-deploy/cicd
+terraform -chdir=examples/self-deploy/root output
+terraform -chdir=examples/self-deploy/cicd output
+```
+
+To use `kubectl` on the cluster with your own account:
+
+```bash
+az aks get-credentials --resource-group <resource_group_name> --name <aks_cluster_name output>
 ```
 
 ## Upgrading an install that still has MinIO
@@ -254,15 +271,22 @@ helm uninstall <name> -n <namespace>   # e.g. argocd -n argocd
 then re-run `self-deploy.sh`.
 
 **"Insufficient privileges to complete the operation" partway through
-`self-deploy.sh`/`self-deploy-destroy.sh`** — your local `az` CLI is almost
-always still authenticated as a *previous* run's scoped deployer Service
-Principal (it only has `Owner` on that one run's resource group, nothing
-else — `az login --service-principal` persists across separate script
-invocations). Check with `az account show --query user.type` — if it says
-`servicePrincipal` instead of `user`, run `az login` with your own admin
-account and retry. `self-deploy.sh` fails fast with this exact diagnosis at
-startup; `self-deploy-destroy.sh`'s optional service-principal-deletion step
-does the same.
+`self-deploy.sh`/`self-deploy-destroy.sh`** — older versions of
+`self-deploy.sh` left your `az` CLI logged in as the env's scoped deployer
+Service Principal (it only has `Owner` on that one resource group, nothing
+else); current ones keep that login in a temporary directory. Check with
+`az account show --query user.type` — if it says `servicePrincipal` instead
+of `user`, run `az login` with your own admin account and retry.
+`self-deploy.sh` fails fast with this exact diagnosis at startup;
+`self-deploy-destroy.sh`'s optional service-principal-deletion step does the
+same.
+
+**`self-deploy.sh` stops with "this plan would delete or replace things whose
+data doesn't come back"** — a setting changed that Azure can only apply by
+recreating what's listed: changing the PostgreSQL version, for example,
+replaces the server and its data. Nothing was changed. Undo the setting, or
+re-run with `--allow-replace` if that's really intended (back up the
+database first).
 
 **Let's Encrypt certificate stuck `Ready: False`, even well after deploy
 finished** — almost always DNS delegation for a newly-created zone not being

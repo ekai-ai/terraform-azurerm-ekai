@@ -39,7 +39,12 @@ Auto-granted by `self-deploy.sh` — nothing to configure, reference only:
 
 ```
 Owner                               # scoped to ONE resource group (this env's)
+Storage Blob Data Contributor       # the Terraform state storage account only
 ```
+
+The state is read and written with Azure AD, not a storage account key (the
+account is created with key access off, and it keeps working where Azure
+Policy turns keys off), and Owner doesn't include data roles.
 
 `Owner`, not `Contributor`, because this repo's own Terraform creates
 `azurerm_role_assignment` resources (Key Vault RBAC, ACR AcrPull, DNS Zone
@@ -105,6 +110,7 @@ created.
 | | `self-deploy.sh` Step 3 (optional) | `az role definition create` + `az role assignment create` for the Key Vault purge role, subscription scope, only when `purge_vault_on_destroy = true` |
 | `Owner`/`User Access Administrator` (bootstrapping identity, your certificate's Key Vault) | `self-deploy.sh` Step 3, `self-deploy-destroy.sh` (`tls.source = "key_vault"` only) | granting, and later removing, the deployer SP's conditional Role Based Access Control Administrator on the certificate |
 | `Owner` (deployer SP, one resource group) | both Terraform applies (`examples/self-deploy/{root,cicd}`) | everything the repo provisions: VNet, AKS, PostgreSQL, Key Vault + its RBAC, ACR + AcrPull, DNS zone, the UAMIs for ESO/cert-manager, ArgoCD, ... |
+| `Storage Blob Data Contributor` (deployer SP, state storage account) | both Terraform applies, `self-deploy-destroy.sh` | reading and writing the Terraform state with Azure AD (`use_azuread_auth` in the backend files) |
 | Role Based Access Control Administrator, conditional (deployer SP, one certificate, optional) | root Terraform apply/destroy (`tls.source = "key_vault"` only) | creating and removing ESO's Key Vault Secrets User assignment on that certificate |
 | Key Vault purge role (deployer SP, subscription, optional) | `terraform destroy` via the `azurerm` provider's `purge_soft_delete_on_destroy` feature flag | purges the soft-deleted vault immediately on destroy instead of leaving it in Azure's normal 7-day soft-delete window |
 
@@ -125,9 +131,10 @@ explanation.
 
 ## `self-deploy-destroy.sh` needs the bootstrapping identity too
 
-Unlike `self-deploy.sh`, the destroy script never switches the local `az`
-CLI identity itself — it only sets `ARM_*` env vars for Terraform (reusing
-the deployer SP's saved credentials when present). `az group delete` and
+Neither script switches your local `az` CLI identity: `self-deploy.sh` keeps
+the deployer SP's login in a temporary config directory, and the destroy
+script only sets `ARM_*` env vars for Terraform (reusing the deployer SP's
+saved credentials when present). `az group delete` and
 `az ad sp delete` at the end are plain `az` CLI calls, so they run as
 whatever `az login` identity is already active. Run this script logged in
 as the same bootstrapping identity as `self-deploy.sh` (`Owner`,

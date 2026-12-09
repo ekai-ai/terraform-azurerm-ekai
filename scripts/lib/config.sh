@@ -22,8 +22,10 @@
 
 # Everything the scripts read. One line: older Terraform versions' console
 # doesn't take multi-line input. base64 because console prints strings
-# HCL-escaped ("${" comes out as "$${"), which isn't JSON.
-CFG_EXPR='base64encode(jsonencode({subscription_id = var.subscription_id, region = var.region, env_name = var.env_name, resource_group_name = var.resource_group_name, dns_zone = var.dns_zone, manage_dns_zone = var.manage_dns_zone, cicd_provider = var.cicd_provider, purge_vault_on_destroy = var.purge_vault_on_destroy, acme_email = var.acme_email, tls = var.tls, tls_name = coalesce(var.tls_name, "${var.env_name}-ekai-wildcard-tls"), namespace = var.namespace, argocd_namespace = var.argocd_namespace, argocd_ingress_host = coalesce(var.argocd_ingress_host, "argocd.${var.dns_zone}")}))'
+# HCL-escaped ("${" comes out as "$${"), which isn't JSON. key_vault_name is
+# the root module's own derivation (main.tf), with the subscription ID the
+# provider reports -- lowercase -- standing in for the one it reads.
+CFG_EXPR='base64encode(jsonencode({subscription_id = var.subscription_id, region = var.region, env_name = var.env_name, resource_group_name = var.resource_group_name, dns_zone = var.dns_zone, manage_dns_zone = var.manage_dns_zone, cicd_provider = var.cicd_provider, purge_vault_on_destroy = var.purge_vault_on_destroy, acme_email = var.acme_email, tls = var.tls, tls_name = coalesce(var.tls_name, "${var.env_name}-ekai-wildcard-tls"), namespace = var.namespace, argocd_namespace = var.argocd_namespace, argocd_ingress_host = coalesce(var.argocd_ingress_host, "argocd.${var.dns_zone}"), key_vault_name = coalesce(var.key_vault_name, substr("ekai-${var.env_name}-${replace(lower(var.subscription_id), "-", "")}", 0, 24))}))'
 
 # Prints the settings file for an env. Exit 1: there isn't one. Exit 2: there
 # are two, and Terraform reads only the one it's given.

@@ -33,19 +33,10 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # ── Args ──────────────────────────────────────────────────────────────────────
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 <ENV>"
-  echo "  ENV  environment slug (e.g. customer, dev, qa, prod). Max 11 chars,"
-  echo "       lowercase letters + digits only -- embedded in the storage"
-  echo "       account name (ekaiterraform<ENV>, Azure's 24-char limit)."
+  echo "  ENV  the settings to use: env/<ENV>.tfvars.json or env/<ENV>.tfvars"
   exit 1
 fi
 ENV="$1"
-
-if [[ ! "${ENV}" =~ ^[a-z0-9]{1,11}$ ]]; then
-  echo "ERROR: ENV must be 1-11 lowercase letters/digits only (got '${ENV}')."
-  echo "  Storage account name 'ekaiterraform${ENV}' must fit in Azure's"
-  echo "  24-char, lowercase-alphanumeric-only limit."
-  exit 1
-fi
 
 # shellcheck source=lib/config.sh
 source "${SCRIPT_DIR}/lib/config.sh"

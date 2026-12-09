@@ -66,6 +66,25 @@ variable "resource_group_name" {
   type        = string
 }
 
+# Read by the scripts, not by Terraform: it decides the deployer's role on
+# the resource group (scripts/self-deploy.sh), which Terraform only uses.
+# tflint-ignore: terraform_unused_declarations
+variable "shared_resource_group" {
+  description = <<-EOT
+    true lets self-deploy.sh deploy into a resource_group_name that already
+    holds other resources. The deployer then gets a role limited to the
+    resource types Ekai creates (and to assigning the roles Terraform
+    assigns) instead of Owner on the group. Azure can't limit it to the
+    resources it created, though: it can still change other resources of
+    those types in the group, so a group of its own is the safer choice.
+    In a shared group, self-deploy-destroy.sh removes only what Ekai
+    created, never the group.
+  EOT
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "dns_zone" {
   description = "DNS zone for this env (e.g. client1.ekai.ai). Created by the bootstrap submodule when manage_dns_zone = true."
   type        = string

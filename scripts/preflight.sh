@@ -10,6 +10,9 @@
 #   - the names Azure makes globally unique: the Terraform state storage
 #     account (built from env_name) and the Key Vault -- free, or already
 #     this env's own
+#   - the resource group: new, this env's own, or empty -- or, holding
+#     other resources, allowed only with shared_resource_group = true (and
+#     a warning for resources of the types the deployer can then change)
 #   - the cluster's internal address ranges against the VNet's and AKS's
 #     reserved ones, and with your own VNet (network.vnet_id): that it's in
 #     `region`, that the subnets exist, the AKS subnet isn't delegated and
@@ -115,6 +118,63 @@ check_names() {
     true) check_ok "Key Vault name ${kv} is free" ;;
     false) check_fail "Key Vault name ${kv} is taken somewhere else in Azure (vault names are global). Set key_vault_name to another name." ;;
     *) check_warn "couldn't check whether Key Vault name ${kv} is free (Microsoft.KeyVault may not be registered in this subscription yet)." ;;
+  esac
+}
+
+# The env's resource group: one self-deploy.sh creates is the env's own; one
+# that already holds other resources needs shared_resource_group = true, and
+# then the deployer gets a role limited to the resource types Ekai creates
+# instead of Owner (see lib/azure.sh).
+check_resource_group() {
+  local sub rg env mode others count names managed
+  sub=$(cfg_get subscription_id)
+  rg=$(cfg_get resource_group_name)
+  env=$(cfg_get env_name)
+  if ! mode=$(resource_group_mode "${sub}" "${rg}" "${env}"); then
+    check_warn "couldn't look at resource group ${rg}; skipping its checks."
+    return 0
+  fi
+  case "${mode}" in
+    new)
+      check_ok "resource group ${rg} doesn't exist yet; self-deploy.sh creates it, tagged ${EKAI_MANAGED_TAG}=${env}"
+      ;;
+    ours | rerun)
+      if [[ "${mode}" == "ours" ]]; then
+        check_ok "resource group ${rg} was created by self-deploy.sh (a re-run)"
+      else
+        check_ok "resource group ${rg} already holds this env's Terraform state (a re-run)"
+      fi
+      # The custom role is only there if an earlier run had the setting --
+      # e.g. settings rebuilt by recover-tfvars.sh, which can't know it.
+      if ! cfg_bool shared_resource_group &&
+        [[ -n "$(az role definition list --subscription "${sub}" --name "$(deployer_role_name "${env}")" --scope "/subscriptions/${sub}/resourceGroups/${rg}" --query '[0].name' -o tsv 2>/dev/null)" ]]; then
+        check_warn "an earlier deploy of this env had shared_resource_group = true, and now it isn't set: this run gives the deployer Owner on all of ${rg}. If the group is still shared, set shared_resource_group = true again."
+      fi
+      ;;
+    empty)
+      check_ok "resource group ${rg} exists and is empty: it's used as this env's own"
+      ;;
+    shared)
+      if ! others=$(az resource list --subscription "${sub}" --resource-group "${rg}" --query '[].{name: name, type: type}' -o json 2>/dev/null); then
+        check_warn "couldn't list what's in resource group ${rg}; skipping its checks."
+        return 0
+      fi
+      count=$(jq 'length' <<<"${others}")
+      if ! cfg_bool shared_resource_group; then
+        names=$(jq -r '[.[:3][].name] | join(", ")' <<<"${others}")
+        [[ ${count} -gt 3 ]] && names="${names}, ..."
+        check_fail "resource group ${rg} already holds ${count} other resources (${names}). Use one of its own -- a name that doesn't exist yet, and self-deploy.sh creates it -- or set shared_resource_group = true: the deployer then gets a role limited to the resource types Ekai creates instead of Owner (see PERMISSIONS.md)."
+        return 0
+      fi
+      check_ok "resource group ${rg} also holds ${count} other resources; with shared_resource_group = true the deployer gets a role limited to the resource types Ekai creates, not Owner"
+      managed=$(jq -r --argjson actions "${DEPLOYER_ROLE_ACTIONS}" '
+        [$actions[] | select(endswith("/*")) | rtrimstr("/*") | ascii_downcase] as $types
+        | [.[] | select((.type | ascii_downcase) as $t | any($types[]; . == $t)) | "\(.name) (\(.type))"]
+        | join(", ")' <<<"${others}")
+      if [[ -n "${managed}" ]]; then
+        check_warn "Azure roles can't tell Ekai's resources from others of the same type, so the deployer could also change these: ${managed}. A resource group of its own avoids that."
+      fi
+      ;;
   esac
 }
 
@@ -357,6 +417,7 @@ check_key_vault_certificate() {
 
 if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get subscription_id)" >/dev/null 2>&1; then
   check_names
+  check_resource_group
   if [[ -n "$(cfg_get network.vnet_id)" ]]; then
     check_network
   fi

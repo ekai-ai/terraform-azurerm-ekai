@@ -7,7 +7,8 @@
 # What it does:
 #   1. Creates (or verifies) the resource group everything in this env lives
 #      in: ekai-saas-<ENV> -- the one piece of infrastructure Terraform never
-#      creates itself (every module reads it via a data source).
+#      creates itself (every module reads it via a data source). A group
+#      created here is tagged ekai-managed=<env_name>.
 #   2. Creates (or verifies) a storage account: ekaiterraform<ENV>
 #      (lowercase letters + digits only, 3-24 chars total -- Azure's hard
 #      limit on storage account names. The "ekaiterraform" prefix is 13
@@ -49,6 +50,8 @@ fi
 
 # shellcheck source=lib/config.sh
 source "${SCRIPT_DIR}/lib/config.sh"
+# shellcheck source=lib/azure.sh
+source "${SCRIPT_DIR}/lib/azure.sh"
 # Exits if env/<ENV>.tfvars.json / env/<ENV>.tfvars is missing or invalid.
 cfg_load "${ENV}"
 REGION=$(cfg_get region)
@@ -79,11 +82,18 @@ echo "==> State storage account: ${STORAGE_ACCOUNT}"
 echo "==> State container: ${CONTAINER}"
 
 # ── Resource group ────────────────────────────────────────────────────────────
-if az group show --name "${RESOURCE_GROUP_NAME}" >/dev/null 2>&1; then
+# Tagged like self-deploy.sh's (see lib/azure.sh): only a group created here
+# carries the tag. Creating an existing group would replace its tags, so a
+# failed check stops here rather than counting as "doesn't exist".
+if ! RG_EXISTS=$(az group exists --name "${RESOURCE_GROUP_NAME}"); then
+  echo "ERROR: couldn't check whether resource group ${RESOURCE_GROUP_NAME} exists."
+  exit 1
+fi
+if [[ "${RG_EXISTS}" == "true" ]]; then
   echo "==> Resource group already exists — skipping creation."
 else
   echo "==> Creating resource group..."
-  az group create --name "${RESOURCE_GROUP_NAME}" --location "${REGION}" >/dev/null
+  az group create --name "${RESOURCE_GROUP_NAME}" --location "${REGION}" --tags "${EKAI_MANAGED_TAG}=${ENV_PREFIX}" >/dev/null
 fi
 
 # ── Storage account ───────────────────────────────────────────────────────────

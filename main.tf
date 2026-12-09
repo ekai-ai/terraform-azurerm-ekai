@@ -67,9 +67,13 @@ module "bootstrap" {
   tags                = var.tags
 }
 
+# No module-level depends_on on bootstrap: that defers every data source in
+# the cluster module to apply time whenever bootstrap has a change pending, so
+# IDs read from data sources (a client's VNet and subnets) come out unknown
+# and their resources plan as replaced -- the database among them. What the
+# cluster needs from bootstrap, the DNS zone's ID, comes in as a value.
 module "cluster" {
-  source     = "./modules/cluster"
-  depends_on = [module.bootstrap]
+  source = "./modules/cluster"
 
   region                              = var.region
   env_name                            = var.env_name
@@ -100,7 +104,7 @@ module "cluster" {
   secrets_name                        = local.secrets_name
   rbac_principal_ids                  = var.rbac_principal_ids
   cicd_provider                       = var.cicd_provider
-  dns_zone                            = var.dns_zone
+  dns_zone_id                         = module.bootstrap.dns_zone_id
   cert_manager_enabled                = var.tls.source == "letsencrypt"
   create_acr                          = var.create_acr
   existing_acr_name                   = var.existing_acr_name

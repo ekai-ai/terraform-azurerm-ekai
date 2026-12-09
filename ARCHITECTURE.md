@@ -366,7 +366,7 @@ files identically.
 | `argocd_admin_password_hashed` | `""` | Bcrypt hash; ignored for self-service (generated directly instead) |
 | `acme_email` | `null` — required for Let's Encrypt | Let's Encrypt registration email — ACME account registration fails without a real one. Ignored for your own certificate |
 | `cluster_issuer_name` | `"letsencrypt-prod"` | Switch to `"letsencrypt-staging"` in throwaway test envs to avoid the production rate limit (5 duplicate certs/week per domain) |
-| `charts` | argo-cd `10.20.4`, argocd-image-updater `1.5.1`, cert-manager `1.14.2`, ingress-nginx `4.15.1`, reflector `10.0.81` | Pinned chart versions (`argo_cd`, `argocd_image_updater`, `cert_manager`, `ingress_nginx`, `reflector`) — an unpinned chart would move to the newest release on the next apply; change one only to upgrade that chart |
+| `charts` | argo-cd `10.20.6`, argocd-image-updater `1.5.1`, cert-manager `1.14.2`, ingress-nginx `4.15.1`, reflector `10.0.81` | Pinned chart versions (`argo_cd`, `argocd_image_updater`, `cert_manager`, `ingress_nginx`, `reflector`) — an unpinned chart would move to the newest release on the next apply; change one only to upgrade that chart |
 | `eso_chart_version` | `"0.10.7"` | External Secrets Operator chart version |
 | `redis_namespace` / `redis_chart_version` | `"redis"` / `"24.1.0"` | Redis namespace + Bitnami chart version — always deployed, no toggle (ERD/KEDA need it) |
 | `redis_replica_count` | `3` | Redis read-replica pod count |

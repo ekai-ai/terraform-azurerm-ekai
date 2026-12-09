@@ -204,7 +204,8 @@ echo "✓ Terraform infrastructure destroyed for env=${ENV}."
 # What self-deploy.sh granted the deployer SP outside this env's resource
 # group goes too, now that Terraform no longer needs it. Plain az calls, so
 # they run as your own login, like the cleanup steps below.
-SP_OBJECT_ID=$(az ad sp list --display-name "${SP_NAME}" --query '[0].id' -o tsv 2>/dev/null || echo "")
+# Exact name: --display-name alone matches by prefix.
+SP_OBJECT_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].id" -o tsv 2>/dev/null || echo "")
 
 # tls.source = "key_vault": the destroy above removed ESO's access to the
 # client's certificate; this removes the SP's right to grant it.
@@ -319,7 +320,9 @@ if [[ "${CLEAN_RG}" =~ ^[Yy]$ ]]; then
     # || true: az exits non-zero on exactly the AuthorizationFailed case
     # handled below, and under set -e that would end the script here --
     # skipping the deployer SP cleanup further down.
-    EXISTS_OUTPUT=$(az group exists --name "${RESOURCE_GROUP_NAME}" 2>&1) || true
+    # -o tsv: the user's own az output format (e.g. table) would never
+    # read "false".
+    EXISTS_OUTPUT=$(az group exists --name "${RESOURCE_GROUP_NAME}" -o tsv 2>&1) || true
     if [[ "${EXISTS_OUTPUT}" == "false" ]]; then
       echo "  ✓ ${RESOURCE_GROUP_NAME} deleted."
       DELETED=true
@@ -364,10 +367,11 @@ if [[ "${CLEAN_SP}" =~ ^[Yy]$ ]]; then
     echo "    Entra app registrations (needs an Entra role, e.g. Application"
     echo "    Administrator, which a scoped deployer SP never has)."
     echo "    Run 'az login' with your admin account, then remove it with:"
-    echo "      az ad sp delete --id \$(az ad sp list --display-name ${SP_NAME} --query '[0].appId' -o tsv)"
+    echo "      az ad sp delete --id \$(az ad sp list --display-name ${SP_NAME} --query \"[?displayName=='${SP_NAME}'] | [0].appId\" -o tsv)"
     echo "    (leaving ${SECRETS_FILE} in place until then)"
   else
-    SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query '[0].appId' -o tsv 2>/dev/null || echo "")
+    # Exact name: --display-name alone matches by prefix.
+    SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].appId" -o tsv 2>/dev/null || echo "")
     if [[ -n "${SP_ID}" && "${SP_ID}" != "null" ]]; then
       az ad sp delete --id "${SP_ID}"
       echo "  Removed ${SP_NAME}."

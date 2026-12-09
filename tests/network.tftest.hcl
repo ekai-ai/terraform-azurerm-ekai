@@ -203,6 +203,51 @@ run "overlay_pod_cidr_apart_from_service_cidr" {
   expect_failures = [var.network]
 }
 
+run "service_cidr_too_big" {
+  command = plan
+
+  variables {
+    network = { service_cidr = "10.0.0.0/12", dns_service_ip = "10.0.0.10" }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "service_cidr_too_small" {
+  command = plan
+
+  variables {
+    network = { service_cidr = "10.1.0.0/29", dns_service_ip = "10.1.0.5" }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "overlay_pod_cidr_smaller_than_a_node" {
+  command = plan
+
+  variables {
+    network = { plugin_mode = "overlay", pod_cidr = "10.244.0.0/25" }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "overlay_names_too_long" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id            = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_id      = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+      postgres_subnet_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/postgres"
+      plugin_mode        = "overlay"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
 # ── modules/vnet ─────────────────────────────────────────────────────────────
 
 run "vnet_created_by_default" {
@@ -405,7 +450,6 @@ run "aks_client_subnet_gets_its_own_identity" {
     app_node_pool_min_count    = 2
     app_node_pool_max_count    = 6
     log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
-    dns_zone                   = "ekai.acme.com"
     cert_manager_enabled       = false
     subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
     subnet_prefixes            = ["10.20.0.0/22"]
@@ -447,7 +491,6 @@ run "aks_own_vnet_keeps_the_system_identity" {
     app_node_pool_min_count    = 2
     app_node_pool_max_count    = 6
     log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
-    dns_zone                   = "ekai.acme.com"
     cert_manager_enabled       = false
     subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.Network/virtualNetworks/ekai-saas-aks-acme-vnet/subnets/ekai-saas-aks-acme-pri-sub-1"
     subnet_prefixes            = ["10.0.4.0/22"]
@@ -479,7 +522,6 @@ run "aks_client_subnet_too_small" {
     app_node_pool_min_count    = 2
     app_node_pool_max_count    = 6
     log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
-    dns_zone                   = "ekai.acme.com"
     cert_manager_enabled       = false
     subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
     subnet_prefixes            = ["10.20.0.0/24"]
@@ -508,7 +550,6 @@ run "aks_overlay_needs_an_address_per_node_only" {
     app_node_pool_min_count    = 2
     app_node_pool_max_count    = 6
     log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
-    dns_zone                   = "ekai.acme.com"
     cert_manager_enabled       = false
     subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
     subnet_prefixes            = ["10.20.0.0/27"]
@@ -540,7 +581,6 @@ run "aks_service_cidr_inside_the_vnet" {
     app_node_pool_min_count    = 2
     app_node_pool_max_count    = 6
     log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
-    dns_zone                   = "ekai.acme.com"
     cert_manager_enabled       = false
     subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
     subnet_prefixes            = ["10.20.0.0/22"]
@@ -569,7 +609,6 @@ run "aks_overlay_pod_cidr_inside_the_vnet" {
     app_node_pool_min_count    = 2
     app_node_pool_max_count    = 6
     log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
-    dns_zone                   = "ekai.acme.com"
     cert_manager_enabled       = false
     subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
     subnet_prefixes            = ["10.244.0.0/24"]
@@ -598,7 +637,6 @@ run "aks_service_cidr_in_a_reserved_range" {
     app_node_pool_min_count    = 2
     app_node_pool_max_count    = 6
     log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
-    dns_zone                   = "ekai.acme.com"
     cert_manager_enabled       = false
     subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
     subnet_prefixes            = ["10.20.0.0/22"]
@@ -627,13 +665,40 @@ run "aks_vnet_in_a_reserved_range" {
     app_node_pool_min_count    = 2
     app_node_pool_max_count    = 6
     log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
-    dns_zone                   = "ekai.acme.com"
     cert_manager_enabled       = false
     subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
     subnet_prefixes            = ["172.16.0.0/22"]
     vnet_address_space         = ["172.16.0.0/12"]
     byo_vnet                   = true
     network                    = { plugin_mode = "", pod_cidr = "10.244.0.0/16", service_cidr = "10.1.0.0/16", dns_service_ip = "10.1.0.10" }
+  }
+
+  expect_failures = [azurerm_kubernetes_cluster.aks]
+}
+
+run "aks_overlay_pod_cidr_too_small_for_the_nodes" {
+  command = plan
+
+  module {
+    source = "./modules/aks"
+  }
+
+  variables {
+    cluster_name               = "ekai-saas-aks-acme"
+    region                     = "northeurope"
+    resource_group_name        = "ekai-saas-acme"
+    env_name                   = "acme"
+    vm_size                    = "Standard_D4s_v5"
+    app_vm_size                = "Standard_D4s_v5"
+    app_node_pool_min_count    = 2
+    app_node_pool_max_count    = 6
+    log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
+    cert_manager_enabled       = false
+    subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
+    subnet_prefixes            = ["10.20.0.0/24"]
+    vnet_address_space         = ["10.20.0.0/16"]
+    byo_vnet                   = true
+    network                    = { plugin_mode = "overlay", pod_cidr = "10.244.0.0/22", service_cidr = "10.1.0.0/16", dns_service_ip = "10.1.0.10" }
   }
 
   expect_failures = [azurerm_kubernetes_cluster.aks]

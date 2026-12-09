@@ -280,6 +280,9 @@ check_network() {
   if [[ -z "${aks_json}" ]]; then
     check_fail "${vnet_name} has no subnet ${aks_subnet_id##*/} -- check network.aks_subnet_id."
   else
+    if azure_reserved_subnet "${aks_subnet_id##*/}"; then
+      check_fail "${aks_subnet_id##*/} is a name Azure keeps for its own gateways and appliances; AKS can't go in it."
+    fi
     delegations=$(jq -r '[.delegations[]?.serviceName] | join(", ")' <<<"${aks_json}")
     if [[ -n "${delegations}" ]]; then
       check_fail "AKS can't use ${aks_subnet_id##*/}: it's delegated to ${delegations}. Pick a subnet without a delegation for network.aks_subnet_id."
@@ -297,7 +300,8 @@ check_network() {
       max_nodes=$((sys + (sys * 6 + 9) / 10 + app + (app + 1) / 2))
       needed=${max_nodes}
       [[ "$(cfg_get network.plugin_mode)" == "overlay" ]] || needed=$((max_nodes * 31))
-      usage_json=$(az network vnet list-usage --resource-group "${vnet_rg}" --name "${vnet_name}" --subscription "${sub}" -o json 2>/dev/null || echo '[]')
+      # The VNet's usages API: az has no command for it.
+      usage_json=$(az rest --method get --url "https://management.azure.com${vnet_id}/usages?api-version=2024-05-01" --query value -o json 2>/dev/null || echo '[]')
       free=$(jq -r --arg id "${aks_subnet_id}" '.[] | select((.id | ascii_downcase) == ($id | ascii_downcase)) | (.limit // empty) - (.currentValue // empty)' <<<"${usage_json}" 2>/dev/null || true)
       if [[ -z "${free}" ]]; then
         check_warn "couldn't read how many addresses are free in ${aks_subnet_id##*/}; the cluster needs up to ${needed}."
@@ -333,6 +337,9 @@ check_network() {
   if [[ -z "${pg_json}" ]]; then
     check_fail "${vnet_name} has no subnet ${pg_subnet_id##*/} -- check network.postgres_subnet_id."
   else
+    if azure_reserved_subnet "${pg_subnet_id##*/}"; then
+      check_fail "${pg_subnet_id##*/} is a name Azure keeps for its own gateways and appliances; PostgreSQL can't go in it."
+    fi
     delegations=$(jq -r '[.delegations[]?.serviceName] | join(", ")' <<<"${pg_json}")
     if [[ "${delegations}" == "Microsoft.DBforPostgreSQL/flexibleServers" ]]; then
       check_ok "${pg_subnet_id##*/} is delegated to PostgreSQL"
@@ -365,7 +372,9 @@ check_key_vault_certificate() {
   command -v az >/dev/null 2>&1 || { check_fail "az is required to check a Key Vault certificate."; return 0; }
   tmp=$(mktemp -d)
 
-  if ! kv_json=$(az keyvault show --ids "${kv_id}" -o json 2>"${tmp}/err"); then
+  # az keyvault show takes a name and group, not --ids.
+  if ! kv_json=$(az keyvault show --name "${vault}" --resource-group "$(cut -d/ -f5 <<<"${kv_id}")" \
+    --subscription "$(cut -d/ -f3 <<<"${kv_id}")" -o json 2>"${tmp}/err"); then
     check_fail "can't read Key Vault ${kv_id} -- check tls.key_vault_id, and that your account can see that vault ($(head -1 "${tmp}/err"))."
     rm -rf "${tmp:?}"
     return 0
@@ -397,9 +406,15 @@ check_key_vault_certificate() {
     if [[ "$(jq -r '.policy.keyProperties.exportable' <<<"${cert_json}")" != "true" ]]; then
       check_fail "certificate ${cert_name}'s private key isn't exportable, so nothing outside the vault can read it -- and nginx needs it. Import or create the certificate again with an exportable key."
     fi
-    jq -r '.cer' <<<"${cert_json}" | openssl base64 -d -A >"${tmp}/cert.der"
-    openssl x509 -inform DER -in "${tmp}/cert.der" -out "${tmp}/cert.pem"
-    tls_check_cert "${tmp}/cert.pem" "${DNS_ZONE}" "${HOSTS[@]}"
+    # .cer is null until a version has been issued (a pending request).
+    if [[ -z "$(jq -r '.cer // empty' <<<"${cert_json}")" ]]; then
+      check_fail "certificate ${cert_name} in ${vault} has no issued version yet -- finish its pending request first."
+    elif ! { jq -r '.cer' <<<"${cert_json}" | openssl base64 -d -A >"${tmp}/cert.der" &&
+      openssl x509 -inform DER -in "${tmp}/cert.der" -out "${tmp}/cert.pem" 2>/dev/null; }; then
+      check_fail "couldn't read certificate ${cert_name} from ${vault} as an X.509 certificate."
+    else
+      tls_check_cert "${tmp}/cert.pem" "${DNS_ZONE}" "${HOSTS[@]}"
+    fi
   else
     err=$(cat "${tmp}/err")
     if grep -q 'CertificateNotFound' <<<"${err}"; then

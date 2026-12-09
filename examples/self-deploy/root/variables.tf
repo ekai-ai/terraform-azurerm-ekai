@@ -283,6 +283,23 @@ variable "network" {
   }
 
   validation {
+    condition     = try(tonumber(split("/", var.network.service_cidr)[1]) >= 13 && tonumber(split("/", var.network.service_cidr)[1]) <= 28, false)
+    error_message = "network.service_cidr has to be between a /13 and a /28: AKS takes a service range smaller than a /12, and it has to fit dns_service_ip."
+  }
+
+  validation {
+    condition     = var.network.plugin_mode != "overlay" || try(tonumber(split("/", var.network.pod_cidr)[1]) <= 24, false)
+    error_message = "With plugin_mode = \"overlay\", network.pod_cidr has to be at least a /24: overlay gives every node a /24 of it."
+  }
+
+  validation {
+    condition = var.network.plugin_mode != "overlay" || var.network.aks_subnet_id == null || try(alltrue([
+      for i in [4, 8, 10] : length(split("/", var.network.aks_subnet_id)[i]) <= 63
+    ]), false)
+    error_message = "With plugin_mode = \"overlay\", the resource group, VNet and subnet names in network.aks_subnet_id have to be 63 characters or fewer: AKS uses them as Kubernetes labels."
+  }
+
+  validation {
     condition = var.network.plugin_mode != "overlay" || try(
       cidrhost("${split("/", var.network.pod_cidr)[0]}/${min(tonumber(split("/", var.network.pod_cidr)[1]), tonumber(split("/", var.network.service_cidr)[1]))}", 0)
       != cidrhost("${split("/", var.network.service_cidr)[0]}/${min(tonumber(split("/", var.network.pod_cidr)[1]), tonumber(split("/", var.network.service_cidr)[1]))}", 0),

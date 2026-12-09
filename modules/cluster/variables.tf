@@ -172,8 +172,9 @@ variable "cicd_provider" {
 }
 
 # --- DNS (existing zone, created by the bootstrap submodule — read-only here) ---
-variable "dns_zone" {
-  type = string
+variable "dns_zone_id" {
+  description = "The DNS zone's ID (module.bootstrap): cert-manager's identity gets DNS Zone Contributor on it."
+  type        = string
 }
 
 variable "cert_manager_enabled" {

@@ -108,9 +108,10 @@ variable "log_analytics_workspace_id" {
   type        = string
 }
 
-variable "dns_zone" {
-  description = "DNS zone that cert-manager uses via the AKS workload identity federated credential."
+variable "dns_zone_id" {
+  description = "ID of the DNS zone cert-manager answers Let's Encrypt's DNS-01 challenges in; its identity gets DNS Zone Contributor there. Unused when cert_manager_enabled = false."
   type        = string
+  default     = null
 }
 
 variable "cert_manager_enabled" {

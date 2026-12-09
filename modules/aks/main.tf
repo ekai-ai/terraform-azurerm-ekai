@@ -188,6 +188,12 @@ resource "azurerm_kubernetes_cluster" "aks" {
       condition     = !var.byo_vnet || local.subnet_ips_available >= local.subnet_ips_needed
       error_message = "network.aks_subnet_id (${var.subnet_prefixes[0]}) has ${local.subnet_ips_available} usable addresses, but up to ${local.max_nodes} nodes (autoscaler maximum plus upgrade surge) need ${local.subnet_ips_needed}${local.overlay ? "" : " -- 31 each with classic Azure CNI"}. Use a bigger subnet, lower the node pool maximums${local.overlay ? "" : ", or set network.plugin_mode = \"overlay\""}."
     }
+
+    # Overlay gives every node a /24 of the pod range.
+    precondition {
+      condition     = !local.overlay || pow(2, 24 - tonumber(split("/", var.network.pod_cidr)[1])) >= local.max_nodes
+      error_message = "network.pod_cidr (${var.network.pod_cidr}) has room for ${floor(pow(2, 24 - tonumber(split("/", var.network.pod_cidr)[1])))} nodes -- overlay gives each one a /24 -- but the node pools can grow to ${local.max_nodes} (autoscaler maximum plus upgrade surge). Use a bigger pod range: a /20 holds 16."
+    }
   }
 
   depends_on = [time_sleep.control_plane_subnet_role]
@@ -261,11 +267,6 @@ resource "azurerm_monitor_diagnostic_setting" "settings" {
 # cert-manager's identity for Let's Encrypt DNS01 challenges. Not created when
 # the client brings their own certificate: nothing else needs write access to
 # the DNS zone from inside the cluster.
-data "azurerm_dns_zone" "ekai-saas" {
-  count               = var.cert_manager_enabled ? 1 : 0
-  name                = var.dns_zone
-  resource_group_name = var.resource_group_name
-}
 resource "azurerm_user_assigned_identity" "cert_manager_uami" {
   count               = var.cert_manager_enabled ? 1 : 0
   name                = "${var.env_name}-cert-uami"
@@ -285,7 +286,7 @@ resource "azurerm_federated_identity_credential" "cert_manager" {
 
 resource "azurerm_role_assignment" "dns_contributor" {
   count                = var.cert_manager_enabled ? 1 : 0
-  scope                = data.azurerm_dns_zone.ekai-saas[0].id
+  scope                = var.dns_zone_id
   role_definition_name = "DNS Zone Contributor"
   principal_id         = azurerm_user_assigned_identity.cert_manager_uami[0].principal_id
 }

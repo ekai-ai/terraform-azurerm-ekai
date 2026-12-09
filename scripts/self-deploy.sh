@@ -341,7 +341,7 @@ if [[ -n "${VNET_ID}" ]]; then
       echo "      --role \"${NETWORK_ROLE_NAME}\" --scope \"${VNET_ID}\""
       echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
       echo "      --role \"Role Based Access Control Administrator\" --scope \"${AKS_SUBNET_ID}\" \\"
-      echo "      --condition \"${SUBNET_RBAC_CONDITION}\" --condition-version 2.0"
+      echo "      --condition $(shell_quote "${SUBNET_RBAC_CONDITION}") --condition-version 2.0"
       exit 1
     fi
   fi

@@ -96,7 +96,7 @@ module "aks" {
   app_vm_size                = var.app_vm_size
   app_node_pool_min_count    = var.app_node_pool_min_count
   app_node_pool_max_count    = var.app_node_pool_max_count
-  dns_zone                   = var.dns_zone
+  dns_zone_id                = var.dns_zone_id
   cert_manager_enabled       = var.cert_manager_enabled
   env_name                   = var.env_name
   tags                       = local.common_tags

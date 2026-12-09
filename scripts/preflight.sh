@@ -220,6 +220,9 @@ check_network() {
   if [[ -z "${aks_json}" ]]; then
     check_fail "${vnet_name} has no subnet ${aks_subnet_id##*/} -- check network.aks_subnet_id."
   else
+    if azure_reserved_subnet "${aks_subnet_id##*/}"; then
+      check_fail "${aks_subnet_id##*/} is a name Azure keeps for its own gateways and appliances; AKS can't go in it."
+    fi
     delegations=$(jq -r '[.delegations[]?.serviceName] | join(", ")' <<<"${aks_json}")
     if [[ -n "${delegations}" ]]; then
       check_fail "AKS can't use ${aks_subnet_id##*/}: it's delegated to ${delegations}. Pick a subnet without a delegation for network.aks_subnet_id."
@@ -237,7 +240,8 @@ check_network() {
       max_nodes=$((sys + (sys * 6 + 9) / 10 + app + (app + 1) / 2))
       needed=${max_nodes}
       [[ "$(cfg_get network.plugin_mode)" == "overlay" ]] || needed=$((max_nodes * 31))
-      usage_json=$(az network vnet list-usage --resource-group "${vnet_rg}" --name "${vnet_name}" --subscription "${sub}" -o json 2>/dev/null || echo '[]')
+      # The VNet's usages API: az has no command for it.
+      usage_json=$(az rest --method get --url "https://management.azure.com${vnet_id}/usages?api-version=2024-05-01" --query value -o json 2>/dev/null || echo '[]')
       free=$(jq -r --arg id "${aks_subnet_id}" '.[] | select((.id | ascii_downcase) == ($id | ascii_downcase)) | (.limit // empty) - (.currentValue // empty)' <<<"${usage_json}" 2>/dev/null || true)
       if [[ -z "${free}" ]]; then
         check_warn "couldn't read how many addresses are free in ${aks_subnet_id##*/}; the cluster needs up to ${needed}."
@@ -273,6 +277,9 @@ check_network() {
   if [[ -z "${pg_json}" ]]; then
     check_fail "${vnet_name} has no subnet ${pg_subnet_id##*/} -- check network.postgres_subnet_id."
   else
+    if azure_reserved_subnet "${pg_subnet_id##*/}"; then
+      check_fail "${pg_subnet_id##*/} is a name Azure keeps for its own gateways and appliances; PostgreSQL can't go in it."
+    fi
     delegations=$(jq -r '[.delegations[]?.serviceName] | join(", ")' <<<"${pg_json}")
     if [[ "${delegations}" == "Microsoft.DBforPostgreSQL/flexibleServers" ]]; then
       check_ok "${pg_subnet_id##*/} is delegated to PostgreSQL"

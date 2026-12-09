@@ -53,6 +53,15 @@ rbac_admin_condition() {
 KEY_VAULT_SECRETS_USER_ROLE_ID="4633458b-17de-408a-b874-0445c86b69e6"
 NETWORK_CONTRIBUTOR_ROLE_ID="4d97b98b-1d4f-4787-a291-c67834d212e7"
 
+# azure_reserved_subnet <name>: Azure keeps the subnet name for its own
+# gateways and appliances, so nothing else can go in it.
+azure_reserved_subnet() {
+  case "$1" in
+    GatewaySubnet | AzureFirewallSubnet | AzureFirewallManagementSubnet | AzureBastionSubnet | RouteServerSubnet) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # What the deployer SP needs on a client's VNet outside its own resource
 # group (network.vnet_id): read the VNet and its subnets, put the AKS nodes
 # and the PostgreSQL server in two of them, and link the database's private

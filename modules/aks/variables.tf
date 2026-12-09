@@ -40,9 +40,35 @@ variable "env_name" {
   type        = string
 }
 
-variable "vnet_subnet_id" {
-  description = "List of private subnet IDs available to the cluster; the first is used for the default node pool."
+variable "subnet_id" {
+  description = "Subnet both node pools run in."
+  type        = string
+}
+
+variable "subnet_prefixes" {
+  description = "subnet_id's address prefixes, for the size check on a client's subnet."
   type        = list(string)
+}
+
+variable "vnet_address_space" {
+  description = "The VNet's address ranges; the cluster's service and pod ranges must not overlap them."
+  type        = list(string)
+}
+
+variable "byo_vnet" {
+  description = "True when the subnet is in the client's VNet rather than one this repo created: the cluster then gets a user-assigned identity with Network Contributor on the subnet, and the subnet's size is checked."
+  type        = bool
+  default     = false
+}
+
+variable "network" {
+  description = "Network plugin mode and the cluster's internal ranges -- see the root variable of the same name."
+  type = object({
+    plugin_mode    = string
+    pod_cidr       = string
+    service_cidr   = string
+    dns_service_ip = string
+  })
 }
 
 variable "vm_size" {

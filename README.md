@@ -1,7 +1,7 @@
 # terraform-azurerm-ekai
 
 Deploy Ekai into **your own Azure subscription**. One script provisions the
-VNet, an AKS cluster, PostgreSQL Flexible Server, in-cluster Redis/Neo4j,
+VNet (or uses yours), an AKS cluster, PostgreSQL Flexible Server, in-cluster Redis/Neo4j,
 ArgoCD, and the `ekai-saas` Helm chart — everything needed for a working Ekai
 install.
 
@@ -88,6 +88,7 @@ deploy:
 | `dns_zone` | Domain this deploys under (`portal.<dns_zone>`, `argocd.<dns_zone>`, ...) |
 | `acme_email` | Email for Let's Encrypt certificate notifications — cert-manager's ACME account registration fails without a real one. Not needed with your own certificate |
 | `tls` | Where the TLS certificate comes from — Let's Encrypt unless you set it, see below |
+| `network` | Your own VNet instead of a new one, and the cluster's internal address ranges — see below |
 
 ### TLS certificate
 
@@ -143,6 +144,56 @@ openssl pkcs12 -in cert.pfx -nocerts -nodes -out env/<name>-tls/privkey.pem
 `./scripts/preflight.sh <name>` checks your settings and the certificate —
 the key matches, it isn't expired, it covers the hostnames, the chain — and
 changes nothing. `self-deploy.sh` runs it first.
+
+### Network
+
+By default the deploy creates its own VNet from `vnet_cidr`
+(`10.0.0.0/16`). To put the cluster and the database in a VNet you already
+have — one peered with your hub network, say — point `network` at it and two
+of its subnets:
+
+```hcl
+network = {
+  vnet_id            = "/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Network/virtualNetworks/<vnet>"
+  aks_subnet_id      = "/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Network/virtualNetworks/<vnet>/subnets/<aks subnet>"
+  postgres_subnet_id = "/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Network/virtualNetworks/<vnet>/subnets/<postgres subnet>"
+}
+```
+
+What the VNet needs:
+
+- **Where:** the same subscription and region as the deploy. It can be in
+  another resource group.
+- **AKS subnet:** no delegation, and a free address for every node and —
+  with classic Azure CNI, the default — every pod: 31 per node, counted at
+  the node pools' maximum plus upgrade surge. The default node counts come
+  to 14 nodes and 434 addresses, so a `/23`. Short on addresses? With
+  `plugin_mode = "overlay"` pods get addresses from `pod_cidr`, outside the
+  VNet, and the subnet only needs one per node.
+- **PostgreSQL subnet:** delegated to `Microsoft.DBforPostgreSQL/flexibleServers`,
+  at least a `/28`, and nothing else in it.
+- **Address ranges:** the cluster's internal service range (`service_cidr`,
+  default `10.1.0.0/16`, with `dns_service_ip` in it) and, with overlay,
+  `pod_cidr` (default `10.244.0.0/16`) must not overlap the VNet, anything
+  peered or connected to it, or the ranges AKS reserves: `169.254.0.0/16`,
+  `172.30.0.0/16`, `172.31.0.0/16`, `192.0.2.0/24`.
+- **DNS:** the database's hostname is in a private DNS zone linked to the
+  VNet. If the VNet uses your own DNS servers, they have to forward
+  `*.postgres.database.azure.com` to Azure DNS (`168.63.129.16`).
+- **Traffic:** a network security group on the AKS subnet has to let your
+  users reach the ingress load balancer on TCP 80 and 443. Outbound traffic
+  through a firewall (a default route to it on the AKS subnet) isn't
+  supported yet.
+
+AKS gets its own managed identity with Network Contributor on the AKS
+subnet. With the VNet in another resource group, `self-deploy.sh` also lets
+the deployer read and join it, and nothing more — see
+[PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md).
+`preflight.sh` checks all of the above that Azure can show it (not networks
+behind a VPN), and `self-deploy-destroy.sh` leaves your VNet in place.
+
+The network settings are for a new install: changing them on an existing
+one means a new cluster, which `self-deploy.sh` refuses to do.
 
 Full reference (every variable, every default): [ARCHITECTURE.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/ARCHITECTURE.md),
 `variables.tf` and `cicd/variables.tf`.

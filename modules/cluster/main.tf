@@ -51,6 +51,12 @@ module "vnet" {
   pri_sub_2_cidr      = var.pri_sub_2_cidr
   pri_sub_3_cidr      = var.pri_sub_3_cidr
   tags                = local.common_tags
+
+  existing = var.network.vnet_id == null ? null : {
+    vnet_id            = var.network.vnet_id
+    aks_subnet_id      = var.network.aks_subnet_id
+    postgres_subnet_id = var.network.postgres_subnet_id
+  }
 }
 
 # Wait for the Log Analytics workspace to fully propagate through Azure ARM
@@ -66,14 +72,23 @@ resource "time_sleep" "wait_for_la_workspace_propagation" {
 
 # ── AKS ─────────────────────────────────────────────────────────────────────
 module "aks" {
-  source                     = "../aks"
-  cluster_name               = var.cluster_name
-  region                     = var.region
-  vm_size                    = var.vm_size
-  cluster_version            = var.cluster_version
-  sku_tier                   = var.sku_tier
-  zones                      = var.zones
-  vnet_subnet_id             = module.vnet.private_subnet_ids
+  source             = "../aks"
+  cluster_name       = var.cluster_name
+  region             = var.region
+  vm_size            = var.vm_size
+  cluster_version    = var.cluster_version
+  sku_tier           = var.sku_tier
+  zones              = var.zones
+  subnet_id          = module.vnet.aks_subnet_id
+  subnet_prefixes    = module.vnet.aks_subnet_prefixes
+  vnet_address_space = module.vnet.address_space
+  byo_vnet           = var.network.vnet_id != null
+  network = {
+    plugin_mode    = var.network.plugin_mode
+    pod_cidr       = var.network.pod_cidr
+    service_cidr   = var.network.service_cidr
+    dns_service_ip = var.network.dns_service_ip
+  }
   resource_group_name        = var.resource_group_name
   log_analytics_workspace_id = module.log_analytics_workspace.id
   system_node_pool_min_count = var.system_node_pool_min_count
@@ -158,7 +173,7 @@ module "postgresql_server" {
   source                              = "../postgresql_server"
   region                              = var.region
   vnet_id                             = module.vnet.vnet_id
-  subnet_id                           = module.vnet.private_subnet_ids[1]
+  subnet_id                           = module.vnet.postgres_subnet_id
   postgres_flexible_server_sku_name   = var.postgres_flexible_server_sku_name
   postgres_flexible_server_storage_mb = var.postgres_flexible_server_storage_mb
   resource_group_name                 = var.resource_group_name

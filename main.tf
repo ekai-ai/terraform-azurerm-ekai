@@ -79,6 +79,7 @@ module "cluster" {
   pri_sub_1_cidr                      = var.pri_sub_1_cidr
   pri_sub_2_cidr                      = var.pri_sub_2_cidr
   pri_sub_3_cidr                      = var.pri_sub_3_cidr
+  network                             = var.network
   cluster_name                        = local.cluster_name
   cluster_version                     = var.cluster_version
   sku_tier                            = var.sku_tier

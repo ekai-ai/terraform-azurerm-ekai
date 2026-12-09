@@ -98,6 +98,35 @@ nothing in a vault still on access policies. `preflight.sh` checks this, and
 that the vault is in the subscription's Entra tenant, before anything is
 created.
 
+## Your own VNet (`network.vnet_id`)
+
+AKS runs as its own managed identity, which gets **Network Contributor** on
+the AKS subnet: Microsoft's requirement for a cluster in a subnet it doesn't
+own. Terraform creates both before the cluster.
+
+When the VNet is in this env's resource group, the deployer SP's Owner there
+covers everything. When it's in another one, `self-deploy.sh` (as you)
+creates a custom role and grants the deployer SP:
+
+```
+Ekai network join (<env>)                 # custom role, scope: the VNet
+  Microsoft.Network/virtualNetworks/read
+  Microsoft.Network/virtualNetworks/join/action           # link the database's private DNS zone to the VNet
+  Microsoft.Network/virtualNetworks/subnets/read
+  Microsoft.Network/virtualNetworks/subnets/join/action   # put the AKS nodes and the database in the two subnets
+Role Based Access Control Administrator   # scope: the AKS subnet
+  condition: may only assign or remove Network Contributor
+```
+
+Nothing that changes or deletes anything in your VNet. The custom role can
+only be assigned within the VNet's resource group, and creating it needs
+Owner or User Access Administrator on that resource group (on the VNet alone
+isn't enough); the subscription-scope Owner from section 1 covers it. If
+someone else administers the network, `self-deploy.sh` prints the commands
+for them and stops; re-run it once they've run them. `self-deploy-destroy.sh`
+removes both grants and the custom role after the destroy. The VNet itself
+stays.
+
 ## Where each permission is used
 
 | Permission | Where | Why |
@@ -109,9 +138,12 @@ created.
 | | `self-deploy.sh` Step 3 | `az role assignment create` granting the deployer SP `Owner` on the resource group |
 | | `self-deploy.sh` Step 3 (optional) | `az role definition create` + `az role assignment create` for the Key Vault purge role, subscription scope, only when `purge_vault_on_destroy = true` |
 | `Owner`/`User Access Administrator` (bootstrapping identity, your certificate's Key Vault) | `self-deploy.sh` Step 3, `self-deploy-destroy.sh` (`tls.source = "key_vault"` only) | granting, and later removing, the deployer SP's conditional Role Based Access Control Administrator on the certificate |
+| `Owner`/`User Access Administrator` (bootstrapping identity, your VNet's resource group) | `self-deploy.sh` Step 3, `self-deploy-destroy.sh` (`network.vnet_id` in another resource group only) | creating the Ekai network join role, granting it and the conditional Role Based Access Control Administrator on the AKS subnet to the deployer SP, and later removing all three |
 | `Owner` (deployer SP, one resource group) | both Terraform applies (`examples/self-deploy/{root,cicd}`) | everything the repo provisions: VNet, AKS, PostgreSQL, Key Vault + its RBAC, ACR + AcrPull, DNS zone, the UAMIs for ESO/cert-manager, ArgoCD, ... |
 | `Storage Blob Data Contributor` (deployer SP, state storage account) | both Terraform applies, `self-deploy-destroy.sh` | reading and writing the Terraform state with Azure AD (`use_azuread_auth` in the backend files) |
 | Role Based Access Control Administrator, conditional (deployer SP, one certificate, optional) | root Terraform apply/destroy (`tls.source = "key_vault"` only) | creating and removing ESO's Key Vault Secrets User assignment on that certificate |
+| Ekai network join (deployer SP, your VNet, optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | reading the VNet and its subnets, placing the AKS nodes and the PostgreSQL server in them, linking the database's private DNS zone |
+| Role Based Access Control Administrator, conditional (deployer SP, the AKS subnet, optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | creating and removing AKS's Network Contributor on that subnet |
 | Key Vault purge role (deployer SP, subscription, optional) | `terraform destroy` via the `azurerm` provider's `purge_soft_delete_on_destroy` feature flag | purges the soft-deleted vault immediately on destroy instead of leaving it in Azure's normal 7-day soft-delete window |
 
 ## Why Owner, not a narrower custom role, for the bootstrapping identity

@@ -23,7 +23,9 @@
 #      ESO's workload identity is a plain user-assigned managed identity
 #      (modules/key_vault), not an Entra app registration. With
 #      tls.source = "key_vault" it also lets the deployer SP grant ESO read
-#      access to that one certificate in your vault (see PERMISSIONS.md).
+#      access to that one certificate in your vault, and with your own VNet
+#      in another resource group (network.vnet_id), read and join that VNet
+#      and grant AKS Network Contributor on its subnet (see PERMISSIONS.md).
 #   4. Initializes the Terraform state backend (storage account + container)
 #   5. Optionally runs the actual Terraform deploy — 2 applies (repo root,
 #      then cicd/; down from the original 4 separate layers, but not all the
@@ -77,6 +79,8 @@ done
 source "${SCRIPT_DIR}/lib/config.sh"
 # shellcheck source=lib/plan.sh
 source "${SCRIPT_DIR}/lib/plan.sh"
+# shellcheck source=lib/azure.sh
+source "${SCRIPT_DIR}/lib/azure.sh"
 # Exits with Terraform's own message if a setting is missing or invalid
 # (placeholder subscription ID, dns_zone that isn't a domain, acme_email
 # missing for Let's Encrypt, incomplete tls settings, ...).
@@ -254,20 +258,10 @@ fi
 # purge_vault_on_destroy = true.
 SP_OBJECT_ID=$(az ad sp show --id "${APP_ID}" --query id -o tsv)
 
-for attempt in $(seq 1 5); do
-  if az role assignment create \
-    --assignee-object-id "${SP_OBJECT_ID}" \
-    --assignee-principal-type ServicePrincipal \
-    --role "Owner" \
-    --scope "${RG_ID}" >/dev/null 2>&1; then
-    break
-  fi
-  if [[ "${attempt}" -eq 5 ]]; then
-    echo "ERROR: failed to grant Owner on ${RG_ID} to ${SP_NAME} after 5 attempts."
-    exit 1
-  fi
-  sleep $((attempt * 3))
-done
+if ! assign_role "${SP_OBJECT_ID}" "Owner" "${RG_ID}"; then
+  echo "ERROR: failed to grant Owner on ${RG_ID} to ${SP_NAME} after 5 attempts."
+  exit 1
+fi
 echo "✓ Owner on ${RESOURCE_GROUP_NAME} granted to ${SP_NAME}."
 echo
 
@@ -280,32 +274,70 @@ echo
 # ESO's identity only exists once Terraform has created it.
 if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
   TLS_KV_SCOPE="$(cfg_get tls.key_vault_id)/secrets/$(cfg_get tls.key_vault_certificate_name)"
-  KV_SECRETS_USER_ROLE_ID="4633458b-17de-408a-b874-0445c86b69e6"
-  TLS_KV_CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${KV_SECRETS_USER_ROLE_ID}})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${KV_SECRETS_USER_ROLE_ID}}))"
+  TLS_KV_CONDITION=$(rbac_admin_condition "${KEY_VAULT_SECRETS_USER_ROLE_ID}")
   echo "==> tls.source = key_vault -- letting ${SP_NAME} grant ESO read access to your certificate..."
-  for attempt in $(seq 1 5); do
-    if az role assignment create \
-      --assignee-object-id "${SP_OBJECT_ID}" \
-      --assignee-principal-type ServicePrincipal \
-      --role "Role Based Access Control Administrator" \
-      --scope "${TLS_KV_SCOPE}" \
-      --condition "${TLS_KV_CONDITION}" \
-      --condition-version "2.0" >/dev/null 2>&1; then
-      break
-    fi
-    if [[ "${attempt}" -eq 5 ]]; then
-      echo "ERROR: couldn't grant ${SP_NAME} access on ${TLS_KV_SCOPE}."
-      echo "  Your account needs Owner (or User Access Administrator) on that Key Vault."
-      echo "  If someone else administers it, ask them to run this, then re-run this script:"
-      echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
-      echo "      --role \"Role Based Access Control Administrator\" --scope \"${TLS_KV_SCOPE}\" \\"
-      echo "      --condition \"${TLS_KV_CONDITION}\" --condition-version 2.0"
-      exit 1
-    fi
-    sleep $((attempt * 3))
-  done
+  if ! assign_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${TLS_KV_SCOPE}" "${TLS_KV_CONDITION}"; then
+    echo "ERROR: couldn't grant ${SP_NAME} access on ${TLS_KV_SCOPE}."
+    echo "  Your account needs Owner (or User Access Administrator) on that Key Vault."
+    echo "  If someone else administers it, ask them to run this, then re-run this script:"
+    echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
+    echo "      --role \"Role Based Access Control Administrator\" --scope \"${TLS_KV_SCOPE}\" \\"
+    echo "      --condition \"${TLS_KV_CONDITION}\" --condition-version 2.0"
+    exit 1
+  fi
   echo "✓ ${SP_NAME} can grant read access to that one certificate, nothing else in the vault."
   echo
+fi
+
+# network.vnet_id in another resource group: Terraform (as the deployer SP)
+# reads your VNet and its two subnets, puts the AKS nodes and the PostgreSQL
+# server in them, links the database's private DNS zone to the VNet, and
+# gives AKS's own identity Network Contributor on the AKS subnet. The SP has
+# no rights there, so it gets a custom role with just those reads and joins
+# on the VNet -- nothing that changes or deletes anything in it -- and "Role
+# Based Access Control Administrator" on the AKS subnet, with a condition that
+# lets it assign and remove Network Contributor and nothing else. A VNet in
+# this env's own resource group is covered by Owner above.
+VNET_ID=$(cfg_get network.vnet_id)
+if [[ -n "${VNET_ID}" ]]; then
+  VNET_RG=$(cut -d/ -f5 <<<"${VNET_ID}")
+  if [[ "$(azure_name_key "${VNET_RG}")" == "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
+    echo "==> network.vnet_id is in ${RESOURCE_GROUP_NAME} -- Owner there covers it."
+  else
+    AKS_SUBNET_ID=$(cfg_get network.aks_subnet_id)
+    NETWORK_ROLE_NAME=$(network_join_role_name "${ENV}")
+    NETWORK_ROLE_FILE="${OUT_DIR}/${ENV}-network-join-role.json"
+    SUBNET_RBAC_CONDITION=$(rbac_admin_condition "${NETWORK_CONTRIBUTOR_ROLE_ID}")
+    jq -n --arg name "${NETWORK_ROLE_NAME}" --arg scope "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}" \
+      --argjson actions "${NETWORK_JOIN_ROLE_ACTIONS}" \
+      '{Name: $name, Description: "Read and join one VNet: lets the ekai deployer put AKS and PostgreSQL in its subnets and link a private DNS zone to it. Nothing that changes or deletes anything.", Actions: $actions, NotActions: [], AssignableScopes: [$scope]}' \
+      >"${NETWORK_ROLE_FILE}"
+
+    echo "==> network.vnet_id -- letting ${SP_NAME} use your VNet ${VNET_ID##*/}..."
+    ROLE_CREATE_ERR=""
+    if [[ -z "$(az role definition list --name "${NETWORK_ROLE_NAME}" --scope "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}" --query '[0].name' -o tsv 2>/dev/null)" ]]; then
+      # Failing here shows up as the assignment failing below; its message
+      # goes into that error.
+      ROLE_CREATE_ERR=$({ az role definition create --role-definition "@${NETWORK_ROLE_FILE}" >/dev/null; } 2>&1) || true
+    fi
+    if assign_role "${SP_OBJECT_ID}" "${NETWORK_ROLE_NAME}" "${VNET_ID}" \
+      && assign_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${AKS_SUBNET_ID}" "${SUBNET_RBAC_CONDITION}"; then
+      rm -f "${NETWORK_ROLE_FILE}"
+      echo "✓ ${SP_NAME} can read and join ${VNET_ID##*/} and grant AKS Network Contributor on ${AKS_SUBNET_ID##*/}, nothing else there."
+      echo
+    else
+      echo "ERROR: couldn't give ${SP_NAME} access to ${VNET_ID##*/}${ROLE_CREATE_ERR:+ ($(head -1 <<<"${ROLE_CREATE_ERR}"))}."
+      echo "  Your account needs Owner (or User Access Administrator) on its resource group, ${VNET_RG}."
+      echo "  If someone else administers it, ask them to run this, then re-run this script:"
+      echo "    az role definition create --role-definition @${NETWORK_ROLE_FILE}"
+      echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
+      echo "      --role \"${NETWORK_ROLE_NAME}\" --scope \"${VNET_ID}\""
+      echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
+      echo "      --role \"Role Based Access Control Administrator\" --scope \"${AKS_SUBNET_ID}\" \\"
+      echo "      --condition \"${SUBNET_RBAC_CONDITION}\" --condition-version 2.0"
+      exit 1
+    fi
+  fi
 fi
 
 # Key Vault purge role -- only when purge_vault_on_destroy = true in this
@@ -347,24 +379,9 @@ if cfg_bool purge_vault_on_destroy; then
     }" >/dev/null
   fi
 
-  ALREADY_ASSIGNED=$(az role assignment list --assignee "${SP_OBJECT_ID}" --role "${PURGE_ROLE_NAME}" --scope "/subscriptions/${SUBSCRIPTION_ID}" --query "[0].id" -o tsv 2>/dev/null || echo "")
-  if [[ -n "${ALREADY_ASSIGNED}" ]]; then
-    echo "==> Already granted (reusing an existing SP) -- continuing."
-  else
-    for attempt in $(seq 1 5); do
-      if az role assignment create \
-        --assignee-object-id "${SP_OBJECT_ID}" \
-        --assignee-principal-type ServicePrincipal \
-        --role "${PURGE_ROLE_NAME}" \
-        --scope "/subscriptions/${SUBSCRIPTION_ID}" >/dev/null 2>&1; then
-        break
-      fi
-      if [[ "${attempt}" -eq 5 ]]; then
-        echo "ERROR: failed to grant '${PURGE_ROLE_NAME}' on /subscriptions/${SUBSCRIPTION_ID} to ${SP_NAME} after 5 attempts."
-        exit 1
-      fi
-      sleep $((attempt * 3))
-    done
+  if ! assign_role "${SP_OBJECT_ID}" "${PURGE_ROLE_NAME}" "/subscriptions/${SUBSCRIPTION_ID}"; then
+    echo "ERROR: failed to grant '${PURGE_ROLE_NAME}' on /subscriptions/${SUBSCRIPTION_ID} to ${SP_NAME} after 5 attempts."
+    exit 1
   fi
   echo "✓ Key Vault purge role granted to ${SP_NAME}."
 else
@@ -381,20 +398,10 @@ echo "──── Step 4/5: State backend ────────────�
 # doesn't include one.
 STATE_STORAGE_ACCOUNT="ekaiterraform$(cfg_get env_name)"
 STATE_STORAGE_ACCOUNT_ID=$(az storage account show --name "${STATE_STORAGE_ACCOUNT}" --resource-group "${RESOURCE_GROUP_NAME}" --query id -o tsv)
-for attempt in $(seq 1 5); do
-  if az role assignment create \
-    --assignee-object-id "${SP_OBJECT_ID}" \
-    --assignee-principal-type ServicePrincipal \
-    --role "Storage Blob Data Contributor" \
-    --scope "${STATE_STORAGE_ACCOUNT_ID}" >/dev/null 2>&1; then
-    break
-  fi
-  if [[ "${attempt}" -eq 5 ]]; then
-    echo "ERROR: failed to grant Storage Blob Data Contributor on ${STATE_STORAGE_ACCOUNT} to ${SP_NAME} after 5 attempts."
-    exit 1
-  fi
-  sleep $((attempt * 3))
-done
+if ! assign_role "${SP_OBJECT_ID}" "Storage Blob Data Contributor" "${STATE_STORAGE_ACCOUNT_ID}"; then
+  echo "ERROR: failed to grant Storage Blob Data Contributor on ${STATE_STORAGE_ACCOUNT} to ${SP_NAME} after 5 attempts."
+  exit 1
+fi
 echo "✓ ${SP_NAME} can read and write the Terraform state."
 echo
 

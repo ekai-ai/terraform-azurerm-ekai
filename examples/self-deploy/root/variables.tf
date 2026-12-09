@@ -213,6 +213,85 @@ variable "pri_sub_3_cidr" {
   default = "10.0.16.0/22"
 }
 
+variable "network" {
+  description = <<-EOT
+    The network AKS and PostgreSQL go in. Every field is optional; the
+    defaults are what every install so far has.
+      vnet_id, aks_subnet_id, postgres_subnet_id -- your own VNet and two of
+        its subnets, instead of a VNet created from the CIDRs above. All three
+        or none. The VNet has to be in subscription_id and `region` (it can be
+        in another resource group); postgres_subnet_id has to be delegated to
+        Microsoft.DBforPostgreSQL/flexibleServers and hold nothing else; and
+        aks_subnet_id needs an address for every node and, with classic Azure
+        CNI, every pod (31 per node, at the node pools' maximum plus upgrade
+        surge -- a /23 for the default counts). AKS then gets its own managed
+        identity with Network Contributor on aks_subnet_id.
+      plugin_mode -- "" (Azure CNI: pods get VNet addresses) or "overlay" (Azure
+        CNI Overlay: pods get addresses from pod_cidr, outside the VNet, so the
+        subnet only needs one per node).
+      pod_cidr -- overlay only.
+      service_cidr, dns_service_ip -- the cluster's internal service range and
+        its DNS address in it. Neither range may overlap the VNet, or networks
+        it's peered with.
+    All of these are for a new install: changing them on an existing one
+    recreates the cluster, and self-deploy.sh refuses that plan.
+  EOT
+  type = object({
+    vnet_id            = optional(string)
+    aks_subnet_id      = optional(string)
+    postgres_subnet_id = optional(string)
+    plugin_mode        = optional(string, "")
+    pod_cidr           = optional(string, "10.244.0.0/16")
+    service_cidr       = optional(string, "10.1.0.0/16")
+    dns_service_ip     = optional(string, "10.1.0.10")
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = var.network.vnet_id == null || can(regex("(?i)^/subscriptions/[0-9a-f-]{36}/resourceGroups/[^/]+/providers/Microsoft\\.Network/virtualNetworks/[^/]+$", var.network.vnet_id))
+    error_message = "network.vnet_id must be a VNet's resource ID: /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Network/virtualNetworks/<name>."
+  }
+
+  validation {
+    condition     = var.network.vnet_id == null || try(lower(split("/", var.network.vnet_id)[2]) == lower(var.subscription_id), false)
+    error_message = "network.vnet_id is in another subscription. The VNet has to be in subscription_id (${var.subscription_id}), the one everything else is deployed into."
+  }
+
+  validation {
+    condition = (var.network.vnet_id == null
+      ? var.network.aks_subnet_id == null && var.network.postgres_subnet_id == null
+      : alltrue([for s in [var.network.aks_subnet_id, var.network.postgres_subnet_id] :
+        try(startswith(lower(s), "${lower(var.network.vnet_id)}/subnets/") && length(split("/", s)) == 11, false)
+      ]) && try(lower(var.network.aks_subnet_id) != lower(var.network.postgres_subnet_id), false)
+    )
+    error_message = "With network.vnet_id, set network.aks_subnet_id and network.postgres_subnet_id to two different subnets of that VNet (<vnet_id>/subnets/<name>). Without it, leave both unset."
+  }
+
+  validation {
+    condition     = contains(["", "overlay"], var.network.plugin_mode)
+    error_message = "network.plugin_mode must be \"\" (Azure CNI) or \"overlay\" (Azure CNI Overlay)."
+  }
+
+  validation {
+    condition = try(
+      cidrhost("${var.network.dns_service_ip}/${split("/", var.network.service_cidr)[1]}", 0) == cidrhost(var.network.service_cidr, 0)
+      && !contains([cidrhost(var.network.service_cidr, 0), cidrhost(var.network.service_cidr, 1)], var.network.dns_service_ip),
+      false
+    )
+    error_message = "network.dns_service_ip must be an address inside network.service_cidr (a CIDR like 10.1.0.0/16), other than its first two."
+  }
+
+  validation {
+    condition = var.network.plugin_mode != "overlay" || try(
+      cidrhost("${split("/", var.network.pod_cidr)[0]}/${min(tonumber(split("/", var.network.pod_cidr)[1]), tonumber(split("/", var.network.service_cidr)[1]))}", 0)
+      != cidrhost("${split("/", var.network.service_cidr)[0]}/${min(tonumber(split("/", var.network.pod_cidr)[1]), tonumber(split("/", var.network.service_cidr)[1]))}", 0),
+      false
+    )
+    error_message = "With plugin_mode = \"overlay\", network.pod_cidr must be a CIDR (like 10.244.0.0/16) that doesn't overlap network.service_cidr."
+  }
+}
+
 variable "cluster_name" {
   type        = string
   description = "AKS cluster name. Defaults to \"ekai-saas-aks-<env_name>\"."

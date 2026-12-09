@@ -92,8 +92,12 @@ output "vnet_id" {
   value = module.vnet.vnet_id
 }
 
-output "private_subnet_ids" {
-  value = module.vnet.private_subnet_ids
+output "aks_subnet_id" {
+  value = module.vnet.aks_subnet_id
+}
+
+output "postgres_subnet_id" {
+  value = module.vnet.postgres_subnet_id
 }
 
 # --- ACR + image mirror ---

@@ -54,7 +54,8 @@ override_module {
     key_vault_uri               = "https://ekai-acme-1111111122223.vault.azure.net/"
     tenant_id                   = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     vnet_id                     = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.Network/virtualNetworks/vnet"
-    private_subnet_ids          = []
+    aks_subnet_id               = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.Network/virtualNetworks/vnet/subnets/aks"
+    postgres_subnet_id          = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.Network/virtualNetworks/vnet/subnets/postgres"
     acr_id                      = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.ContainerRegistry/registries/ekaiacme"
     acr_name                    = "ekaiacme"
     acr_login_server            = "ekaiacme.azurecr.io"

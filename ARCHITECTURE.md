@@ -133,7 +133,9 @@ scripts/
   lib/checks.sh              # the ✓ / ⚠ / ✗ lines preflight.sh and self-deploy.sh print
   lib/tls.sh                 # certificate checks shared by preflight.sh and self-deploy.sh
   lib/plan.sh                # what a saved plan would destroy that can't be put back; self-deploy.sh stops on it
-tests/              # `terraform test` -- every tls.source, with mocked providers
+  lib/azure.sh               # role grants and Azure name comparison, shared by the scripts
+  lib/net.sh                 # IPv4 range overlap, for preflight.sh's network checks
+tests/              # `terraform test` -- every tls.source and the network settings, with mocked providers
 ```
 
 ## TLS certificate sources
@@ -168,6 +170,49 @@ Administrator on the one certificate, with a condition allowing only Key
 Vault Secrets User assignments. Terraform then creates and later destroys
 ESO's role assignment like any other resource. See
 [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md).
+
+## Your own VNet
+
+With `var.network.vnet_id` set, `modules/vnet` creates nothing: every
+resource in it is counted on `existing == null` (`moved.tf` keeps existing
+installs' addresses), and data sources read the client's VNet and the two
+subnets instead. Its outputs are the same either way, so `modules/aks` and
+`modules/postgresql_server` don't need to know which it is. The database's
+private DNS zone is linked to whichever VNet it is.
+
+In the client's subnet the cluster runs as a user-assigned identity with
+Network Contributor on that subnet, granted a minute before the cluster is
+created: the order Microsoft documents for a VNet AKS doesn't own. In a
+VNet this repo creates, the cluster keeps its system-assigned identity.
+
+What's checked, and where:
+
+- variable validations: well-formed IDs, both subnets in the VNet and
+  different, the VNet in `subscription_id`, `dns_service_ip` inside
+  `service_cidr`, an overlay `pod_cidr` apart from `service_cidr`.
+- `modules/vnet`: the VNet is in `region` (postcondition); a warning for
+  custom DNS servers (`check`).
+- `modules/aks` preconditions: the service and pod ranges against the VNet's
+  address space and the ranges AKS reserves; the client's subnet against the
+  node pools' maximum plus upgrade surge, 31 addresses per node with classic
+  Azure CNI.
+- `scripts/preflight.sh`, before anything is created: the same ranges and
+  sizes, plus what Terraform can't see — free addresses, delegations, a
+  network security group or default route on the AKS subnet, peered ranges.
+
+Changing the plugin mode or the ranges later replaces the cluster, which
+`lib/plan.sh` stops; they're settings for a new install.
+
+The VNet has to be in the deployment's subscription because the data
+sources read through the one `azurerm` provider configuration. A VNet in
+another subscription would need a second, aliased provider through every
+layer.
+
+With the VNet in another resource group, `self-deploy.sh` gives the
+deployer SP a custom role with read and join on the VNet, and Role Based
+Access Control Administrator on the AKS subnet with a condition allowing
+only Network Contributor — the same pattern as the Key Vault certificate.
+See [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md).
 
 ## Why a User-Assigned Managed Identity, not an Entra app registration
 
@@ -260,8 +305,9 @@ files identically.
 
 | Variable | Default | What it controls |
 |---|---|---|
-| `vnet_cidr` | `"10.0.0.0/16"` | VNet CIDR |
-| `pub_sub_1_a_cidr` / `pri_sub_1_cidr` / `pri_sub_2_cidr` / `pri_sub_3_cidr` | `/24`, three `/22`s | Public + 3 private subnet CIDRs |
+| `vnet_cidr` | `"10.0.0.0/16"` | CIDR of the VNet this repo creates — unused with `network.vnet_id` |
+| `pub_sub_1_a_cidr` / `pri_sub_1_cidr` / `pri_sub_2_cidr` / `pri_sub_3_cidr` | `/24`, three `/22`s | Public + 3 private subnet CIDRs (AKS in `pri_sub_1`, PostgreSQL in `pri_sub_2`) — unused with `network.vnet_id` |
+| `network` | `{}` → a VNet from `vnet_cidr`, Azure CNI | `vnet_id` / `aks_subnet_id` / `postgres_subnet_id`: your own VNet and two of its subnets, all three or none. `plugin_mode` (`""` Azure CNI, `"overlay"`), `pod_cidr` (`"10.244.0.0/16"`, overlay only), `service_cidr` (`"10.1.0.0/16"`), `dns_service_ip` (`"10.1.0.10"`). New installs only — see [Your own VNet](#your-own-vnet) |
 | `cluster_name` | `null` → `"ekai-saas-aks-<env_name>"` | AKS cluster name |
 | `cluster_version` | `null` → AKS's default version at creation | Kubernetes version — later changes are ignored, upgrade AKS itself |
 | `sku_tier` | `"Standard"` | AKS pricing tier — `Free` has no uptime SLA |

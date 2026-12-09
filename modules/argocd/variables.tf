@@ -18,3 +18,8 @@ variable "tls_name" {
   description = "Name of the wildcard TLS secret that the ArgoCD ingress consumes."
   type        = string
 }
+
+variable "chart_version" {
+  description = "argoproj/argo-cd Helm chart version."
+  type        = string
+}

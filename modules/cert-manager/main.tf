@@ -10,7 +10,7 @@ resource "helm_release" "cert_manager" {
   name       = "cert-manager"
   repository = "https://charts.jetstack.io"
   chart      = "cert-manager"
-  version    = "1.14.2" # app version 1.14.2
+  version    = var.chart_version
 
   values = [
     yamlencode({
@@ -122,16 +122,11 @@ spec:
     annotations:
       reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
       reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
-      reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "${var.namespace},argocd"
+      reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "${var.namespace},${var.argocd_namespace}"
 YAML
   depends_on = [kubectl_manifest.cluster_issuer_staging, kubectl_manifest.cluster_issuer_prod]
 }
-resource "helm_release" "reflector" {
-  name       = "reflector"
-  namespace  = "kube-system"
-  repository = "https://emberstack.github.io/helm-charts"
-  chart      = "reflector"
-  #version    = "7.1.0"
-  depends_on = [kubectl_manifest.ekai_wildcard_cert]
-}
+
+# Reflector, which copies this secret into the namespaces above, moved to
+# modules/reflector: the client's own certificate needs it too.
 

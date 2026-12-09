@@ -4,8 +4,9 @@ variable "cluster_name" {
 }
 
 variable "cluster_version" {
-  description = "Kubernetes version for the AKS control plane."
+  description = "Kubernetes version for the AKS control plane. Null uses AKS's default version for the region at creation."
   type        = string
+  default     = null
 }
 
 variable "sku_tier" {
@@ -84,6 +85,12 @@ variable "log_analytics_workspace_id" {
 variable "dns_zone" {
   description = "DNS zone that cert-manager uses via the AKS workload identity federated credential."
   type        = string
+}
+
+variable "cert_manager_enabled" {
+  description = "Create cert-manager's managed identity (DNS Zone Contributor on dns_zone). False when the client brings their own certificate."
+  type        = bool
+  default     = true
 }
 
 variable "tags" {

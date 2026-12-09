@@ -30,6 +30,11 @@ output "tls_name" {
   value = var.tls_name
 }
 
+output "tls_source_namespace" {
+  description = "Namespace holding the wildcard TLS secret that reflector copies into the app and ArgoCD namespaces: cert-manager's for Let's Encrypt, modules/tls_secret's otherwise."
+  value       = local.letsencrypt ? "cert-manager" : module.tls_secret[0].namespace
+}
+
 output "master_secret_id" {
   description = "Versioned ID of the client's pre-seeded master secret, non-self-service only (null otherwise). examples/self-deploy/root imports master_non_self_service with it."
   value       = one(data.azurerm_key_vault_secret.db_credentials[*].id)

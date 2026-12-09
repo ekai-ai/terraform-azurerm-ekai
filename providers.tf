@@ -15,14 +15,15 @@
 # part of this root anymore. See main.tf's file header for the full reasoning
 # on why cicd stays a separate apply.
 #
-# required_version — >= 1.7, the minimum README.md lists. The submodules
-# only need 1.5; the 1.7 comes from examples/self-deploy/root (the config this
-# module is applied through), whose import block uses for_each. CI validates
-# with 1.7.5 so this stays true.
+# required_version — >= 1.9, the minimum README.md lists: variable
+# validations here check one variable against another (acme_email is only
+# required when tls.source = "letsencrypt"), which Terraform 1.9 added. The
+# submodules only need 1.5. CI validates and tests with 1.9.8 so this stays
+# true.
 # ──────────────────────────────────────────────────────────────────────────────
 
 terraform {
-  required_version = ">= 1.7"
+  required_version = ">= 1.9"
 
   # No backend block here — this directory is a reusable Terraform module
   # (a plain relative `source` for anyone using this repo directly), not a
@@ -54,6 +55,10 @@ terraform {
     kubectl = {
       source  = "alekc/kubectl"
       version = "~> 3.0"
+    }
+    tls = {
+      source  = "hashicorp/tls"
+      version = "~> 4.0"
     }
   }
 }

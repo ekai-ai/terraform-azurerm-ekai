@@ -50,7 +50,9 @@ variable "cluster_name" {
 }
 
 variable "cluster_version" {
-  type = string
+  description = "Kubernetes version. Null uses AKS's default version for the region at creation."
+  type        = string
+  default     = null
 }
 
 variable "sku_tier" {
@@ -157,6 +159,12 @@ variable "cicd_provider" {
 # --- DNS (existing zone, created by the bootstrap submodule — read-only here) ---
 variable "dns_zone" {
   type = string
+}
+
+variable "cert_manager_enabled" {
+  description = "Create cert-manager's managed identity -- only Let's Encrypt (tls.source = \"letsencrypt\") needs it."
+  type        = bool
+  default     = true
 }
 
 # --- ACR ---

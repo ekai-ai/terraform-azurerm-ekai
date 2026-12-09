@@ -38,9 +38,15 @@ variable "eso_app_client_id" {
   type        = string
 }
 
-variable "cert_manager_uami_client_id" {
-  description = "Client ID of the cert-manager UAMI (sourced from the cluster submodule's aks module output)."
+variable "eso_principal_id" {
+  description = "Principal ID of ESO's managed identity. Granted read on the client's certificate when tls.source = \"key_vault\"."
   type        = string
+}
+
+variable "cert_manager_uami_client_id" {
+  description = "Client ID of the cert-manager UAMI (sourced from the cluster submodule's aks module output). Null unless tls.source = \"letsencrypt\"."
+  type        = string
+  default     = null
 }
 
 # --- PostgreSQL (sourced from the cluster submodule's output) ---
@@ -107,9 +113,29 @@ variable "tls_name" {
   type = string
 }
 
+variable "tls" {
+  description = "Where the wildcard certificate comes from -- see the root variable of the same name."
+  type = object({
+    source                     = string
+    key_vault_id               = optional(string)
+    key_vault_certificate_name = optional(string)
+  })
+}
+
+variable "tls_certificate" {
+  description = "PEM certificate + private key, tls.source = \"file\" only -- see the root variable of the same name."
+  type = object({
+    certificate_pem = string
+    private_key_pem = string
+  })
+  default   = null
+  sensitive = true
+}
+
 variable "acme_email" {
-  description = "Email address registered with Let's Encrypt for certificate expiry notifications."
+  description = "Email address registered with Let's Encrypt for certificate expiry notifications. tls.source = \"letsencrypt\" only."
   type        = string
+  default     = null
 }
 
 variable "cluster_issuer_name" {
@@ -142,6 +168,15 @@ variable "eso_chart_version" {
   description = "External Secrets Operator Helm chart version."
   type        = string
   default     = "0.10.7"
+}
+
+variable "charts" {
+  description = "Helm chart versions for argo-cd, cert-manager and reflector -- see the root variable of the same name."
+  type = object({
+    argo_cd      = string
+    cert_manager = string
+    reflector    = string
+  })
 }
 
 variable "redis_replica_count" {

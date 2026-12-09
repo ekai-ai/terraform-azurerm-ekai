@@ -16,6 +16,11 @@
 variable "subscription_id" {
   description = "Azure subscription ID. Same subscription for every submodule."
   type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", var.subscription_id)) && var.subscription_id != "00000000-0000-0000-0000-000000000000"
+    error_message = "subscription_id must be your Azure subscription's ID, not the template's 00000000-0000-0000-0000-000000000000 placeholder."
+  }
 }
 
 variable "purge_vault_on_destroy" {
@@ -59,6 +64,11 @@ variable "resource_group_name" {
 variable "dns_zone" {
   description = "DNS zone for this env (e.g. client1.ekai.ai). Created by the bootstrap submodule when manage_dns_zone = true."
   type        = string
+
+  validation {
+    condition     = can(regex("^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}$", var.dns_zone))
+    error_message = "dns_zone must be a real domain you control (e.g. ekai.example.com) -- every app hostname and the TLS certificate are built on it."
+  }
 }
 
 variable "secrets_name" {
@@ -86,9 +96,66 @@ variable "argocd_ingress_host" {
 }
 
 variable "tls_name" {
-  description = "Name of the Kubernetes Secret holding the wildcard TLS certificate, reflected across namespaces by the cert-manager submodule's reflector release. Defaults to \"<env_name>-ekai-wildcard-tls\"."
+  description = "Name of the Kubernetes Secret holding the wildcard TLS certificate, which reflector copies into the app and ArgoCD namespaces. Defaults to \"<env_name>-ekai-wildcard-tls\"."
   type        = string
   default     = null
+}
+
+variable "tls" {
+  description = <<-EOT
+    Where the wildcard certificate for *.<dns_zone> comes from.
+      source = "letsencrypt" (default) -- cert-manager issues and renews it
+               through a DNS-01 challenge on the Azure DNS zone. Needs
+               acme_email.
+      source = "key_vault" -- the client's certificate in their own Azure Key
+               Vault: key_vault_id (the vault's resource ID) and
+               key_vault_certificate_name. ESO re-reads it every hour, so a
+               renewed certificate in the vault reaches the cluster without a
+               redeploy. The vault must use Azure RBAC, be in this
+               subscription's Entra tenant, and the certificate's key must be
+               exportable.
+      source = "file" -- PEM content passed in tls_certificate
+               (examples/self-deploy/root reads it from files). Renewing means
+               replacing the files and applying again.
+    "key_vault" and "file" don't install cert-manager. The certificate must
+    cover *.<dns_zone>, or every hostname this serves (portal, backend, erd,
+    argocd).
+  EOT
+  type = object({
+    source                     = optional(string, "letsencrypt")
+    key_vault_id               = optional(string)
+    key_vault_certificate_name = optional(string)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = contains(["letsencrypt", "key_vault", "file"], var.tls.source)
+    error_message = "tls.source must be \"letsencrypt\", \"key_vault\" or \"file\"."
+  }
+
+  validation {
+    condition = var.tls.source != "key_vault" || (
+      can(regex("(?i)^/subscriptions/[0-9a-f-]{36}/resourceGroups/[^/]+/providers/Microsoft\\.KeyVault/vaults/[a-z0-9-]{3,24}$", var.tls.key_vault_id))
+      && can(regex("^[0-9A-Za-z-]{1,127}$", var.tls.key_vault_certificate_name))
+    )
+    error_message = "tls.source = \"key_vault\" needs tls.key_vault_id (the vault's resource ID, /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>) and tls.key_vault_certificate_name (the certificate's name in that vault)."
+  }
+}
+
+variable "tls_certificate" {
+  description = "PEM content for tls.source = \"file\": the certificate followed by its intermediate certificate(s), and its unencrypted private key. Ignored for other sources."
+  type = object({
+    certificate_pem = string
+    private_key_pem = string
+  })
+  default   = null
+  sensitive = true
+
+  validation {
+    condition     = var.tls.source != "file" || var.tls_certificate != null
+    error_message = "tls.source is \"file\" but tls_certificate isn't set."
+  }
 }
 
 variable "rbac_principal_ids" {
@@ -163,11 +230,14 @@ variable "pri_sub_3_cidr" {
 
 variable "cluster_name" {
   type        = string
-  description = "AKS cluster name."
+  description = "AKS cluster name. Defaults to \"ekai-saas-aks-<env_name>\"."
+  default     = null
 }
 
 variable "cluster_version" {
-  type = string
+  type        = string
+  description = "Kubernetes version. Null (the default) uses AKS's default version for the region when the cluster is created. Later changes are ignored -- upgrade AKS itself."
+  default     = null
 }
 
 variable "sku_tier" {
@@ -183,7 +253,9 @@ variable "zones" {
 }
 
 variable "vm_size" {
-  type = string
+  type        = string
+  description = "VM SKU for the system node pool."
+  default     = "Standard_D2as_v5"
 }
 
 variable "system_node_pool_min_count" {
@@ -199,18 +271,23 @@ variable "system_node_pool_max_count" {
 variable "app_vm_size" {
   type        = string
   description = "VM SKU for the app (user) node pool where all workloads run."
+  default     = "Standard_D4as_v5"
 }
 
 variable "app_node_pool_min_count" {
-  type = number
+  type    = number
+  default = 2
 }
 
 variable "app_node_pool_max_count" {
-  type = number
+  type    = number
+  default = 6
 }
 
 variable "log_analytics_workspace_name" {
-  type = string
+  type        = string
+  description = "Log Analytics workspace for AKS monitoring. Defaults to \"ekaiaksworkspace-<env_name>\"."
+  default     = null
 }
 
 variable "postgresql_version" {
@@ -270,19 +347,31 @@ variable "argocd_admin_password_hashed" {
 }
 
 variable "acme_email" {
-  description = "Email address registered with Let's Encrypt for certificate expiry notifications."
+  description = "Email address registered with Let's Encrypt for certificate expiry notifications. Required when tls.source = \"letsencrypt\" (the default), ignored otherwise."
   type        = string
+  default     = null
 
   validation {
-    condition     = var.acme_email != "" && var.acme_email != "REPLACE_ME" && can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.acme_email))
-    error_message = "acme_email must be a real email address -- got empty, the literal placeholder \"REPLACE_ME\", or something that doesn't look like an email."
+    condition     = var.tls.source != "letsencrypt" || (var.acme_email != "REPLACE_ME" && can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.acme_email)))
+    error_message = "acme_email must be a real email address when tls.source is \"letsencrypt\" (the default) -- got nothing, the literal placeholder \"REPLACE_ME\", or something that doesn't look like an email."
   }
 }
 
 variable "cluster_issuer_name" {
-  description = "Which ClusterIssuer the wildcard Certificate uses — \"letsencrypt-prod\" (default, a real browser-trusted cert) or \"letsencrypt-staging\" to avoid Let's Encrypt's production rate limit during repeated apply/destroy test cycles."
+  description = "Which ClusterIssuer the wildcard Certificate uses — \"letsencrypt-prod\" (default, a real browser-trusted cert) or \"letsencrypt-staging\" to avoid Let's Encrypt's production rate limit during repeated apply/destroy test cycles. tls.source = \"letsencrypt\" only."
   type        = string
   default     = "letsencrypt-prod"
+}
+
+variable "charts" {
+  description = "Helm chart versions for the platform charts below. Pinned so every install and re-apply gets the version tested here; change one only to upgrade that chart on purpose."
+  type = object({
+    argo_cd      = optional(string, "10.20.4")
+    cert_manager = optional(string, "1.14.2")
+    reflector    = optional(string, "10.0.81")
+  })
+  default  = {}
+  nullable = false
 }
 
 variable "redis_namespace" {

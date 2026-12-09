@@ -37,6 +37,7 @@ output "aks_oidc_issuer_url" {
 
 # UAMI client_id used by cert-manager Helm chart's serviceAccount annotation
 # (workload identity for DNS01 challenges via Azure DNS Contributor role).
+# Null when cert_manager_enabled = false.
 output "cert_manager_uami_client_id" {
   value = module.aks.client_id
 }
@@ -64,6 +65,10 @@ output "backend_db_name" {
 # --- Key Vault / ESO identity ---
 output "eso_app_client_id" {
   value = module.key_vault.eso_client_id
+}
+
+output "eso_principal_id" {
+  value = module.key_vault.eso_principal_id
 }
 
 output "key_vault_id" {

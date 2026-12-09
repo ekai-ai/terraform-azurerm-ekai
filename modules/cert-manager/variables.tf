@@ -28,6 +28,17 @@ variable "namespace" {
   type        = string
 }
 
+variable "argocd_namespace" {
+  description = "ArgoCD's namespace. Reflector copies the wildcard TLS secret there too, for the ArgoCD ingress."
+  type        = string
+  default     = "argocd"
+}
+
+variable "chart_version" {
+  description = "jetstack/cert-manager Helm chart version."
+  type        = string
+}
+
 variable "acme_email" {
   description = "Email address registered with Let's Encrypt for certificate expiry notifications, for both the staging and prod ClusterIssuer."
   type        = string

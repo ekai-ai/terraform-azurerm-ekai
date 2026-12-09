@@ -1,0 +1,3 @@
+# The scripts source their helpers as "${SCRIPT_DIR}/lib/<name>.sh"; their
+# "# shellcheck source=lib/<name>.sh" directives are relative to the script.
+source-path=SCRIPTDIR

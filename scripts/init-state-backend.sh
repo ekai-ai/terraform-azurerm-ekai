@@ -76,7 +76,7 @@ echo "==> State container: ${CONTAINER}"
 # Tagged like self-deploy.sh's (see lib/azure.sh): only a group created here
 # carries the tag. Creating an existing group would replace its tags, so a
 # failed check stops here rather than counting as "doesn't exist".
-if ! RG_EXISTS=$(az group exists --name "${RESOURCE_GROUP_NAME}"); then
+if ! RG_EXISTS=$(az group exists --name "${RESOURCE_GROUP_NAME}" -o tsv); then
   echo "ERROR: couldn't check whether resource group ${RESOURCE_GROUP_NAME} exists."
   exit 1
 fi

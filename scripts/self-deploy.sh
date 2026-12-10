@@ -415,6 +415,26 @@ if [[ -n "${VNET_ID}" ]]; then
   fi
 fi
 
+# Grants an earlier run made for settings that have changed since (another
+# certificate source, another VNet, a group no longer shared) would otherwise
+# outlive their use: a leftover one on a Key Vault certificate still lets the
+# SP give itself read access to that certificate's private key.
+KEEP_RBAC_SCOPES=""
+KEEP_JOIN_SCOPE=""
+if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
+  KEEP_RBAC_SCOPES="${TLS_KV_SCOPE}"$'\n'
+fi
+if [[ -n "${VNET_ID}" && "$(azure_name_key "${VNET_RG}")" != "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
+  KEEP_RBAC_SCOPES+="${AKS_SUBNET_ID}"$'\n'
+  KEEP_JOIN_SCOPE="${VNET_ID}"
+fi
+if cfg_bool shared_resource_group; then
+  KEEP_RBAC_SCOPES+="${RG_ID}"$'\n'
+fi
+if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV}")" "${KEEP_RBAC_SCOPES}" "${KEEP_JOIN_SCOPE}"; then
+  echo "⚠ Couldn't check ${SP_NAME} for grants an earlier run made outside ${RESOURCE_GROUP_NAME}; nothing was removed."
+fi
+
 # Key Vault purge role -- only when purge_vault_on_destroy = true in this
 # env's tfvars (internal fast destroy/reapply test loops; see variables.tf's
 # description of that variable). Left unset/false, this whole block is

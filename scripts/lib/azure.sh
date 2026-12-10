@@ -42,6 +42,29 @@ remove_role() {
   fi
 }
 
+# sweep_grants <object id> <join role name> <RBAC admin scopes to keep>
+# <join role scope to keep>: removes the SP's "Role Based Access Control
+# Administrator" and <join role> assignments at any other scope -- what an
+# earlier run granted for settings that have changed since (a Key Vault
+# certificate no longer used, another VNet, a group no longer shared). Those
+# are the only roles looked at; anything else assigned to the SP stays. The
+# scopes to keep are newline-separated and compared case-insensitively.
+sweep_grants() {
+  local sp="$1" join_role="$2" keep_rbac="$3" keep_join="$4" rows id scope role keep
+  rows=$(az role assignment list --assignee-object-id "${sp}" --all \
+    --query "[?roleDefinitionName=='Role Based Access Control Administrator' || roleDefinitionName=='${join_role}'].[id, scope, roleDefinitionName]" \
+    -o tsv 2>/dev/null) || return 1
+  while IFS=$'\t' read -r id scope role; do
+    [[ -n "${id}" ]] || continue
+    keep="${keep_rbac}"
+    [[ "${role}" == "${join_role}" ]] && keep="${keep_join}"
+    if ! grep -Fxiq -- "${scope}" <<<"${keep}"; then
+      az role assignment delete --ids "${id}" >/dev/null 2>&1 || return 1
+      echo "  removed ${role} on ${scope} (from an earlier run's settings)"
+    fi
+  done <<<"${rows}"
+}
+
 # rbac_admin_condition <role definition GUID>...: the condition that limits
 # "Role Based Access Control Administrator" to assigning and removing those
 # roles.
@@ -125,7 +148,9 @@ EKAI_MANAGED_TAG="ekai-managed"
 # Prints nothing and returns 1 if it can't tell (az failed).
 resource_group_mode() {
   local sub="$1" rg="$2" env="$3" exists tag count
-  exists=$(az group exists --subscription "${sub}" --name "${rg}" 2>/dev/null) || return 1
+  # -o tsv: in the user's own default output format (say, a table) the
+  # answer wouldn't read "true" or "false".
+  exists=$(az group exists --subscription "${sub}" --name "${rg}" -o tsv 2>/dev/null) || return 1
   if [[ "${exists}" == "false" ]]; then
     echo new
     return 0

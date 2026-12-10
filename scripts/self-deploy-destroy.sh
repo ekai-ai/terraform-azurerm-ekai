@@ -244,6 +244,14 @@ if [[ -n "${VNET_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "${VNET_RG}")
   fi
 fi
 
+# Anything else of the same kinds still assigned to the SP comes from an
+# earlier run's settings (another certificate, another VNet).
+if [[ -n "${SP_OBJECT_ID}" ]]; then
+  if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV}")" "$(if cfg_bool shared_resource_group; then echo "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}"; fi)" ""; then
+    echo "⚠ Couldn't check ${SP_NAME} for grants left from earlier runs."
+  fi
+fi
+
 # shared_resource_group: the custom role self-deploy.sh gave the SP on the
 # group instead of Owner, and its role-assignment rights there. Removed now,
 # before the SP might be: a deleted SP's assignments would keep the role from
@@ -265,30 +273,47 @@ if [[ -n "${SP_OBJECT_ID}" && -n "$(az role definition list --name "${DEPLOYER_R
 fi
 
 # ── Optional: resource group (cascades to the tfstate storage account) ───────
-# The whole group is offered for deletion when self-deploy.sh created it
-# (tagged ekai-managed=<env_name>), or when nothing but the state storage account
-# is left in it. A group still holding anything else that self-deploy.sh
-# didn't create stays; only the state storage account goes.
+# The whole group is only ever offered when nothing of anyone else's depends
+# on it: never with shared_resource_group = true, never while another Ekai
+# env's Terraform state is in it. A group self-deploy.sh created for this env
+# (tagged ekai-managed=<env_name>) is offered with whatever is still in it
+# listed; any other group only once nothing but this env's state storage
+# account is left. Otherwise only that storage account goes.
 STATE_STORAGE_ACCOUNT="ekaiterraform$(cfg_get env_name)"
 CLEAN_RG=""
 RG_ASKED=false
+OFFER_STATE_ONLY=false
 echo
-if [[ "$(az group exists --name "${RESOURCE_GROUP_NAME}" 2>/dev/null || true)" != "true" ]]; then
+if [[ "$(az group exists --name "${RESOURCE_GROUP_NAME}" -o tsv 2>/dev/null || true)" != "true" ]]; then
   echo "Resource group ${RESOURCE_GROUP_NAME} is already gone."
-elif [[ "$(az group show --name "${RESOURCE_GROUP_NAME}" --query "tags.\"${EKAI_MANAGED_TAG}\"" -o tsv 2>/dev/null || true)" == "$(cfg_get env_name)" ]]; then
-  RG_EXTRA=""
-  if [[ -n "${VNET_ID}" && "$(azure_name_key "${VNET_RG}")" == "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
-    RG_EXTRA=", and your VNet ${VNET_ID##*/} in it"
-  fi
-  RG_ASKED=true
-  read -rp "Also delete the resource group ${RESOURCE_GROUP_NAME} (tfstate storage account included${RG_EXTRA})? [y/N] " CLEAN_RG </dev/tty
-elif ! LEFT_OVER=$(az resource list --resource-group "${RESOURCE_GROUP_NAME}" --query "[?name!='${STATE_STORAGE_ACCOUNT}'].name" -o tsv 2>/dev/null); then
+elif ! LEFT_OVER=$(az resource list --resource-group "${RESOURCE_GROUP_NAME}" --query "[?name!='${STATE_STORAGE_ACCOUNT}'].{name: name, type: type}" -o json 2>/dev/null); then
   echo "⚠ Couldn't list what's left in ${RESOURCE_GROUP_NAME}, so it's left as it is."
-elif [[ -z "${LEFT_OVER}" ]]; then
-  RG_ASKED=true
-  read -rp "Also delete the resource group ${RESOURCE_GROUP_NAME}? It isn't tagged as created by self-deploy.sh for this env, but nothing except the tfstate storage account is left in it. [y/N] " CLEAN_RG </dev/tty
 else
-  echo "${RESOURCE_GROUP_NAME} wasn't created for this env and still holds other resources, so it stays."
+  LEFT_NAMES=$(jq -r '[.[].name] | if length > 8 then (.[:8] + ["and \(length - 8) more"]) else . end | join(", ")' <<<"${LEFT_OVER}")
+  OTHER_ENVS=$(jq -r '[.[] | select(.type == "Microsoft.Storage/storageAccounts" and (.name | startswith("ekaiterraform"))) | .name] | join(", ")' <<<"${LEFT_OVER}")
+  RG_TAG=$(az group show --name "${RESOURCE_GROUP_NAME}" --query "tags.\"${EKAI_MANAGED_TAG}\"" -o tsv 2>/dev/null || true)
+  if cfg_bool shared_resource_group; then
+    echo "${RESOURCE_GROUP_NAME} is shared with other resources (shared_resource_group = true), so it stays."
+    OFFER_STATE_ONLY=true
+  elif [[ -n "${OTHER_ENVS}" ]]; then
+    echo "${RESOURCE_GROUP_NAME} still holds another Ekai env's Terraform state (${OTHER_ENVS}), so it stays."
+    OFFER_STATE_ONLY=true
+  elif [[ "${RG_TAG}" == "$(cfg_get env_name)" ]]; then
+    RG_LEFT=""
+    if [[ -n "${LEFT_NAMES}" ]]; then
+      RG_LEFT=", and what is still in it: ${LEFT_NAMES}"
+    fi
+    RG_ASKED=true
+    read -rp "Also delete the resource group ${RESOURCE_GROUP_NAME} (tfstate storage account included${RG_LEFT})? [y/N] " CLEAN_RG </dev/tty
+  elif [[ -z "${LEFT_NAMES}" ]]; then
+    RG_ASKED=true
+    read -rp "Also delete the resource group ${RESOURCE_GROUP_NAME}? It isn't tagged as created by self-deploy.sh for this env, but nothing except the tfstate storage account is left in it. [y/N] " CLEAN_RG </dev/tty
+  else
+    echo "${RESOURCE_GROUP_NAME} wasn't created for this env and still holds other resources (${LEFT_NAMES}), so it stays."
+    OFFER_STATE_ONLY=true
+  fi
+fi
+if [[ "${OFFER_STATE_ONLY}" == "true" ]]; then
   read -rp "Delete just the tfstate storage account ${STATE_STORAGE_ACCOUNT}? [y/N] " CLEAN_SA </dev/tty
   if [[ "${CLEAN_SA}" =~ ^[Yy]$ ]]; then
     az storage account delete --name "${STATE_STORAGE_ACCOUNT}" --resource-group "${RESOURCE_GROUP_NAME}" --yes

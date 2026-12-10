@@ -212,10 +212,11 @@ of its own is the safer choice. See
 [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md)
 for the exact role.
 
-`self-deploy-destroy.sh` offers to delete the whole group only if
-`self-deploy.sh` created it for this environment, or if nothing but the
-Terraform state storage account is left in it. A group with anything else
-still in it stays, and only the state storage account is deleted.
+`self-deploy-destroy.sh` never deletes a shared group, or one that still
+holds another environment's Terraform state. It offers to delete the whole
+group when `self-deploy.sh` created it for this environment, listing
+anything still in it, or when nothing but the Terraform state storage account
+is left in it. Otherwise only the state storage account is deleted.
 
 Full reference (every variable, every default): [ARCHITECTURE.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/ARCHITECTURE.md),
 `variables.tf` and `cicd/variables.tf`.

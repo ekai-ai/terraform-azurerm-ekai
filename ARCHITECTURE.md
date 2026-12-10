@@ -233,9 +233,10 @@ they decide what the deployer SP may do in it (`resource_group_mode` in
   Control Administrator limited to the five roles Terraform assigns, instead
   of Owner.
 
-`self-deploy-destroy.sh` offers to delete the whole group only when it's
-tagged with this env, or when nothing but the state storage account is left
-in it.
+`self-deploy-destroy.sh` never offers to delete a shared group, or one still
+holding another env's state storage account. Otherwise it offers the whole
+group when it's tagged with this env (listing what's left in it), or when
+nothing but the state storage account is left in it.
 
 `shared_resource_group` is declared only in `examples/self-deploy/root`:
 it's a setting for the scripts, which read the settings through that

@@ -123,6 +123,31 @@ else
   echo "    logged-in az identity instead (must have Owner on ${RESOURCE_GROUP_NAME})."
 fi
 
+# State is read with Azure AD (use_azuread_auth in the backend files), which
+# takes a data role on the state storage account. self-deploy.sh grants it to
+# the deployer SP; an install last deployed by an older version never got it,
+# so grant it here too (as you -- a no-op if it's already there).
+if [[ -n "${ARM_CLIENT_ID:-}" ]]; then
+  STATE_SP_OBJECT_ID=$(az ad sp show --id "${ARM_CLIENT_ID}" --query id -o tsv 2>/dev/null || true)
+  STATE_STORAGE_ACCOUNT_ID=$(az storage account show --name "ekaiterraform$(cfg_get env_name)" --resource-group "${RESOURCE_GROUP_NAME}" --query id -o tsv 2>/dev/null || true)
+  if [[ -n "${STATE_SP_OBJECT_ID}" && -n "${STATE_STORAGE_ACCOUNT_ID}" ]]; then
+    az role assignment create --assignee-object-id "${STATE_SP_OBJECT_ID}" --assignee-principal-type ServicePrincipal \
+      --role "Storage Blob Data Contributor" --scope "${STATE_STORAGE_ACCOUNT_ID}" >/dev/null 2>&1 || true
+  fi
+fi
+
+# A role that was just granted can take a few minutes to apply, so init
+# retries for up to 3 minutes before giving up.
+terraform_init() {
+  local attempt
+  for attempt in $(seq 1 12); do
+    terraform init -upgrade -reconfigure -backend-config="$1" 1>/dev/null && return 0
+    echo "  terraform init failed (attempt ${attempt}/12) -- retrying in 15s..."
+    sleep 15
+  done
+  return 1
+}
+
 # One-time, idempotent: state written before the kubectl provider moved from
 # the unmaintained gavinbunney/kubectl to its maintained alekc/kubectl fork
 # still names the old provider. A no-op on already-migrated state. Skipped
@@ -140,7 +165,7 @@ migrate_kubectl_provider() {
 echo
 echo "════════ terraform destroy (cicd) ════════"
 cd "${REPO_ROOT}/examples/self-deploy/cicd"
-terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV}-cicd.tfbackend" 1>/dev/null
+terraform_init "../../../env/backend-${ENV}-cicd.tfbackend"
 migrate_kubectl_provider
 terraform destroy -auto-approve -compact-warnings -var-file="${CFG_FILE}"
 
@@ -151,7 +176,7 @@ echo "✓ cicd destroyed for env=${ENV}."
 echo
 echo "════════ terraform destroy (bootstrap + cluster + platform) ════════"
 cd "${REPO_ROOT}/examples/self-deploy/root"
-terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV}.tfbackend" 1>/dev/null
+terraform_init "../../../env/backend-${ENV}.tfbackend"
 migrate_kubectl_provider
 if ! terraform destroy -auto-approve -compact-warnings -var-file="${CFG_FILE}"; then
   echo "First destroy attempt failed — waiting 60s then retrying once..."
@@ -204,7 +229,12 @@ if [[ "${CLEAN_RG}" =~ ^[Yy]$ ]]; then
   # purposes instead of hammering the API with it 60 times.
   DELETED=false
   for _ in $(seq 1 60); do
-    EXISTS_OUTPUT=$(az group exists --name "${RESOURCE_GROUP_NAME}" 2>&1)
+    # || true: az exits non-zero on exactly the AuthorizationFailed case
+    # handled below, and under set -e that would end the script here --
+    # skipping the deployer SP cleanup further down.
+    # -o tsv: the user's own az output format (e.g. table) would never
+    # read "false".
+    EXISTS_OUTPUT=$(az group exists --name "${RESOURCE_GROUP_NAME}" -o tsv 2>&1) || true
     if [[ "${EXISTS_OUTPUT}" == "false" ]]; then
       echo "  ✓ ${RESOURCE_GROUP_NAME} deleted."
       DELETED=true

@@ -130,7 +130,9 @@ scripts/
   init-state-backend.sh      # creates the Terraform state storage account + both backend configs
   recover-tfvars.sh          # rebuilds a lost env/<name>.tfvars from Terraform state
   lib/config.sh              # reads env/<name>.tfvars(.json) through `terraform console`: defaults and validations included
+  lib/checks.sh              # the ✓ / ⚠ / ✗ lines preflight.sh and self-deploy.sh print
   lib/tls.sh                 # certificate checks shared by preflight.sh and self-deploy.sh
+  lib/plan.sh                # what a saved plan would destroy that can't be put back; self-deploy.sh stops on it
 tests/              # `terraform test` -- every tls.source, with mocked providers
 ```
 

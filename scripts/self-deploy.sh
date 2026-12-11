@@ -46,21 +46,25 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 SKIP_DNS_WAIT=0
+ALLOW_REPLACE=0
 ARGS=()
 for arg in "$@"; do
   case "$arg" in
     --skip-dns-wait) SKIP_DNS_WAIT=1 ;;
+    --allow-replace) ALLOW_REPLACE=1 ;;
     *) ARGS+=("$arg") ;;
   esac
 done
 set -- "${ARGS[@]}"
 
 if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 [--skip-dns-wait] <ENV>"
+  echo "Usage: $0 [--skip-dns-wait] [--allow-replace] <ENV>"
   echo "  ENV              must have matching settings in env/<ENV>.tfvars.json"
   echo "                   or env/<ENV>.tfvars (e.g. customer)"
   echo "  --skip-dns-wait  don't poll for DNS propagation -- print the nameservers"
   echo "                   and continue straight to the cicd apply"
+  echo "  --allow-replace  apply even if the plan deletes or replaces something whose"
+  echo "                   data doesn't come back (database, Key Vault, cluster, ...)"
   exit 1
 fi
 ENV="$1"
@@ -76,6 +80,8 @@ shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 # shellcheck source=lib/config.sh
 source "${SCRIPT_DIR}/lib/config.sh"
+# shellcheck source=lib/plan.sh
+source "${SCRIPT_DIR}/lib/plan.sh"
 # Exits with Terraform's own message if a setting is missing or invalid
 # (placeholder subscription ID, dns_zone that isn't a domain, acme_email
 # missing for Let's Encrypt, incomplete tls settings, ...).
@@ -101,14 +107,12 @@ ORIGINAL_ACCOUNT=$(az account show --query user.name -o tsv 2>/dev/null || echo 
 ORIGINAL_ACCOUNT_TYPE=$(az account show --query user.type -o tsv 2>/dev/null || echo "")
 
 # Fail fast here instead of deep into Step 3 with a confusing "Insufficient
-# privileges" on `az ad sp create-for-rbac`/`credential reset` -- confirmed
-# live: the most common way to land here is a PREVIOUS run of this script
-# against a different env, whose exit trap switched the local az CLI to
-# that env's scoped deployer SP (Owner on just its one resource group,
-# nothing in Entra ID) and the next run was kicked off without logging back
-# in first. A legitimate human admin login always shows user.type "user" --
-# "servicePrincipal" here means this is almost certainly that leftover
-# narrow identity, not a real admin.
+# privileges" on `az ad sp create-for-rbac`/`credential reset`. Older
+# versions of this script left the local az CLI logged in as the env's
+# scoped deployer SP (Owner on just its one resource group, nothing in Entra
+# ID); this one keeps that login in a throwaway config directory, but a CLI
+# still in that state from an older run lands here. A human admin login
+# always shows user.type "user".
 if [[ "${ORIGINAL_ACCOUNT_TYPE}" == "servicePrincipal" ]]; then
   echo "ERROR: az is currently authenticated as a service principal (${ORIGINAL_ACCOUNT})."
   echo "This is almost always last run's scoped deployer SP, left active by a"
@@ -378,6 +382,27 @@ echo
 # ── Step 3 — State backend ────────────────────────────────────────────────────
 echo "──── Step 4/5: State backend ───────────────────────────────────────"
 "${SCRIPT_DIR}/init-state-backend.sh" "${ENV}"
+
+# Terraform reads and writes state with Azure AD (use_azuread_auth in the
+# backend files), which takes a data role -- Owner on the resource group
+# doesn't include one.
+STATE_STORAGE_ACCOUNT="ekaiterraform$(cfg_get env_name)"
+STATE_STORAGE_ACCOUNT_ID=$(az storage account show --name "${STATE_STORAGE_ACCOUNT}" --resource-group "${RESOURCE_GROUP_NAME}" --query id -o tsv)
+for attempt in $(seq 1 5); do
+  if az role assignment create \
+    --assignee-object-id "${SP_OBJECT_ID}" \
+    --assignee-principal-type ServicePrincipal \
+    --role "Storage Blob Data Contributor" \
+    --scope "${STATE_STORAGE_ACCOUNT_ID}" >/dev/null 2>&1; then
+    break
+  fi
+  if [[ "${attempt}" -eq 5 ]]; then
+    echo "ERROR: failed to grant Storage Blob Data Contributor on ${STATE_STORAGE_ACCOUNT} to ${SP_NAME} after 5 attempts."
+    exit 1
+  fi
+  sleep $((attempt * 3))
+done
+echo "✓ ${SP_NAME} can read and write the Terraform state."
 echo
 
 # ── Step 4 — Deploy (optional) ────────────────────────────────────────────────
@@ -410,29 +435,21 @@ export ARM_CLIENT_SECRET="${CLIENT_SECRET}"
 export ARM_TENANT_ID="${TENANT_ID}"
 export ARM_SUBSCRIPTION_ID="${SUBSCRIPTION_ID}"
 
-# `az login --service-principal` below permanently switches the LOCAL az CLI
-# session to the deployer SP -- it's not scoped to this script's process, and
-# unlike the ARM_* env vars above (which only affect Terraform's own provider
-# auth), there's no way to silently restore an interactive human login here
-# (ORIGINAL_ACCOUNT for a browser/device-code login isn't a credential this
-# script can log back in with -- that needs a real interactive flow, which
-# has no business popping up unannounced in an exit trap). All this can
-# safely do is select the subscription back and warn clearly that the
-# switch happened, on every exit path (success, error, Ctrl-C) -- confirmed
-# live: without this, a later `az`/`terraform` command run under the
-# assumption of still being the original identity fails with a confusing
-# 403 "Insufficient privileges" (the deployer SP has Owner on just this one
-# resource group, nothing in Entra ID) instead of a clear "you're logged in
-# as the wrong identity" pointer.
-restore_subscription_and_warn() {
-  az account set --subscription "${SUBSCRIPTION_ID}" >/dev/null 2>&1 || true
-  echo ""
-  echo "⚠ Your local az CLI is now authenticated as the deployer service principal"
-  echo "  (${SP_NAME}), not your original identity (${ORIGINAL_ACCOUNT:-<unknown>})."
-  echo "  It only has Owner on this one resource group -- nothing in Entra ID."
-  echo "  Run 'az login' again before using az/terraform under your own account."
+# The deployer SP's az login goes into a throwaway config directory, and the
+# cluster's kubeconfig into a throwaway file, so your own `az login` and
+# ~/.kube/config stay exactly as they were. Both are removed on every exit
+# path (success, error, Ctrl-C).
+SP_AZURE_CONFIG_DIR=$(mktemp -d)
+TMP_KUBECONFIG=$(mktemp)
+# Saved plans hold secrets in clear text, so they live here too.
+PLAN_DIR=$(mktemp -d)
+cleanup_deployer_session() {
+  rm -rf "${SP_AZURE_CONFIG_DIR:?}" "${PLAN_DIR:?}"
+  rm -f "${TMP_KUBECONFIG:?}"
 }
-trap restore_subscription_and_warn EXIT
+trap cleanup_deployer_session EXIT
+export AZURE_CONFIG_DIR="${SP_AZURE_CONFIG_DIR}"
+export KUBECONFIG="${TMP_KUBECONFIG}"
 
 echo "==> Waiting for the new credential to propagate..."
 CREDENTIAL_PROPAGATED=0
@@ -451,6 +468,24 @@ if [[ "${CREDENTIAL_PROPAGATED}" -eq 0 ]]; then
   echo "  the upcoming terraform apply may fail authenticating as the deployer"
   echo "  SP if it's genuinely not propagated yet. Safe to just re-run this"
   echo "  script if that happens."
+fi
+
+# The state storage role granted in Step 4 can take a few minutes to apply,
+# and terraform init fails with a 403 until it has.
+echo "==> Waiting for the deployer SP's access to the Terraform state..."
+STATE_ACCESS=0
+for _ in $(seq 1 30); do
+  if az storage blob list --account-name "${STATE_STORAGE_ACCOUNT}" --container-name ekaitfstate --auth-mode login --num-results 1 >/dev/null 2>&1; then
+    STATE_ACCESS=1
+    break
+  fi
+  sleep 10
+done
+if [[ "${STATE_ACCESS}" -eq 1 ]]; then
+  echo "✓ State storage is reachable."
+else
+  echo "⚠ Still no access to ${STATE_STORAGE_ACCOUNT} after 5 minutes -- terraform init may"
+  echo "  fail with a 403. If it does, re-run this script in a few minutes."
 fi
 
 # 2 applies, in order: bootstrap+cluster+platform first (its state feeds
@@ -490,6 +525,26 @@ remove_legacy_minio_settings() {
   rm -f "${secret_file}"
 }
 
+# Plans to a file, stops if the plan would delete or replace something whose
+# data doesn't come back (scripts/lib/plan.sh) -- a settings change can do
+# that, and nothing else here asks before applying -- then applies exactly
+# that plan. Run from the config directory, after its terraform init.
+plan_and_apply() {
+  local plan_file="${PLAN_DIR}/$1.tfplan" destructive
+  terraform plan -input=false -compact-warnings -var-file="${CFG_FILE}" -out="${plan_file}"
+  destructive=$(plan_destructive_changes "${plan_file}")
+  if [[ -n "${destructive}" && "${ALLOW_REPLACE}" -ne 1 ]]; then
+    echo
+    echo "ERROR: this plan would delete or replace things whose data doesn't come back:"
+    echo "${destructive}" | sed 's/^/  /'
+    echo "  Usually a setting changed that can only be applied by recreating them."
+    echo "  Nothing was changed. Undo that setting -- or, if losing that data is"
+    echo "  really intended, re-run with --allow-replace."
+    exit 1
+  fi
+  terraform apply -input=false -compact-warnings "${plan_file}"
+}
+
 # One-time, idempotent: state written before the kubectl provider moved from
 # the unmaintained gavinbunney/kubectl to its maintained alekc/kubectl fork
 # still names the old provider. A no-op on already-migrated state. Skipped
@@ -508,7 +563,7 @@ echo "════════ terraform apply (bootstrap + cluster + platform) 
 cd "${REPO_ROOT}/examples/self-deploy/root"
 terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV}.tfbackend"
 migrate_kubectl_provider
-terraform apply -auto-approve -compact-warnings -var-file="${CFG_FILE}"
+plan_and_apply root
 remove_legacy_minio_settings "$(terraform output -raw key_vault_name)" "$(terraform output -raw secrets_name)"
 
 # ── DNS delegation — only when Terraform just created a NEW DNS zone.
@@ -537,7 +592,8 @@ if cfg_bool manage_dns_zone; then
       read -rp "Press Enter once you've added it (Ctrl-C to do this later and re-run) " _ </dev/tty
       echo "==> Checking DNS delegation (this can take several minutes to propagate)..."
       for i in $(seq 1 40); do
-        RESOLVED=$(dig +short NS "${DNS_ZONE}" @8.8.8.8 2>/dev/null | sed 's/\.$//' | sort)
+        # || true: with pipefail, a dig timeout (exit 9) would end the script.
+        RESOLVED=$(dig +short NS "${DNS_ZONE}" @8.8.8.8 2>/dev/null | sed 's/\.$//' | sort || true)
         if [[ -n "${RESOLVED}" && "${RESOLVED}" == "${ZONE_NS}" ]]; then
           echo "✓ DNS delegation confirmed."
           break
@@ -560,7 +616,7 @@ echo "════════ terraform apply (cicd) ════════"
 cd "${REPO_ROOT}/examples/self-deploy/cicd"
 terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV}-cicd.tfbackend"
 migrate_kubectl_provider
-terraform apply -auto-approve -compact-warnings -var-file="${CFG_FILE}"
+plan_and_apply cicd
 
 # ── Wait for the wildcard TLS certificate ────────────────────────────────────
 cd "${REPO_ROOT}/examples/self-deploy/root"
@@ -569,7 +625,7 @@ TLS_NAMESPACE=$(terraform output -raw tls_source_namespace)
 AKS_CLUSTER_NAME=$(terraform output -raw aks_cluster_name)
 echo
 echo "==> Fetching cluster credentials..."
-az aks get-credentials --name "${AKS_CLUSTER_NAME}" --resource-group "${RESOURCE_GROUP_NAME}" --overwrite-existing >/dev/null
+az aks get-credentials --name "${AKS_CLUSTER_NAME}" --resource-group "${RESOURCE_GROUP_NAME}" --file "${KUBECONFIG}" --overwrite-existing >/dev/null
 
 TLS_READY=false
 if [[ "${TLS_SOURCE}" == "letsencrypt" ]]; then
@@ -623,6 +679,8 @@ else
     # The same checks preflight.sh ran on the input, now on what the
     # ingresses will actually serve -- for key_vault, the first chance to
     # check the certificate at all if your account couldn't read the vault.
+    # shellcheck source=lib/checks.sh
+    source "${SCRIPT_DIR}/lib/checks.sh"
     # shellcheck source=lib/tls.sh
     source "${SCRIPT_DIR}/lib/tls.sh"
     TLS_CHECK_DIR=$(mktemp -d)
@@ -632,7 +690,7 @@ else
     tls_check_pem "${TLS_CHECK_DIR}/tls.crt" "${TLS_CHECK_DIR}/tls.key" "${DNS_ZONE}" \
       "portal.${DNS_ZONE}" "backend.${DNS_ZONE}" "erd.${DNS_ZONE}" "$(cfg_get argocd_ingress_host)"
     rm -rf "${TLS_CHECK_DIR:?}"
-    if [[ ${TLS_BLOCKERS} -gt 0 ]]; then
+    if [[ ${CHECK_FAILURES} -gt 0 ]]; then
       echo "⚠ The certificate in the cluster has the problem(s) marked ✗ above -- browsers will reject it."
       echo "  Fix the certificate at its source (your Key Vault or your files), then re-run this script."
     fi
@@ -708,4 +766,6 @@ fi
 
 echo
 echo "✓ Deploy complete for env=${ENV}."
+echo "Your own az login and ~/.kube/config weren't touched. To use kubectl on this cluster:"
+echo "  az aks get-credentials --resource-group ${RESOURCE_GROUP_NAME} --name ${AKS_CLUSTER_NAME}"
 echo "Generated credentials are saved at: ${SECRETS_FILE} — copy into your password manager, then delete the file."

@@ -48,7 +48,6 @@ if [[ $# -lt 1 ]]; then
   exit 1
 fi
 ENV="$1"
-TFVARS="${REPO_ROOT}/env/${ENV}.tfvars"
 
 # Checked before the recovery block below, not after -- recover-tfvars.sh
 # (which this script may call next) needs python3 on top of this script's
@@ -57,8 +56,15 @@ for bin in az terraform jq dig python3; do
   command -v "$bin" >/dev/null 2>&1 || { echo "ERROR: '$bin' is required but not installed."; exit 1; }
 done
 
-if [[ ! -f "${TFVARS}" ]]; then
-  echo "==> ${TFVARS} not found -- attempting to recover it from Terraform state."
+# shellcheck source=lib/config.sh
+source "${SCRIPT_DIR}/lib/config.sh"
+
+SETTINGS_RC=0
+cfg_file_for "${ENV}" >/dev/null || SETTINGS_RC=$?
+[[ ${SETTINGS_RC} -eq 2 ]] && exit 1
+if [[ ${SETTINGS_RC} -eq 1 ]]; then
+  TFVARS="${REPO_ROOT}/env/${ENV}.tfvars"
+  echo "==> No settings for ${ENV} in env/ -- attempting to recover ${TFVARS} from Terraform state."
   read -rp "Azure region this env was deployed into: " RECOVER_REGION </dev/tty
   if [[ -z "${RECOVER_REGION}" ]]; then
     echo "ERROR: region is required to recover ${TFVARS}."
@@ -76,10 +82,10 @@ if [[ ! -f "${TFVARS}" ]]; then
   echo
 fi
 
-SUBSCRIPTION_ID=$(grep -E '^subscription_id[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
-REGION=$(grep -E '^region[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
-RESOURCE_GROUP_NAME=$(grep -E '^resource_group_name[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
-[[ -z "${SUBSCRIPTION_ID}" || -z "${REGION}" || -z "${RESOURCE_GROUP_NAME}" ]] && { echo "ERROR: could not read subscription_id/region/resource_group_name from ${TFVARS}"; exit 1; }
+cfg_load "${ENV}"
+SUBSCRIPTION_ID=$(cfg_get subscription_id)
+RESOURCE_GROUP_NAME=$(cfg_get resource_group_name)
+TLS_SOURCE=$(cfg_get tls.source)
 
 echo "════════════════════════════════════════════════════════════════"
 echo " Ekai Azure self-deploy DESTROY — environment: ${ENV} (resource group: ${RESOURCE_GROUP_NAME})"
@@ -107,10 +113,11 @@ SECRETS_FILE="${OUT_DIR}/${ENV}-generated-secrets.txt"
 
 if [[ -f "${SECRETS_FILE}" ]] && grep -q '^ARM_CLIENT_ID=' "${SECRETS_FILE}" 2>/dev/null; then
   echo "==> Reusing the deployer credentials saved by self-deploy.sh (${SECRETS_FILE})."
-  export ARM_CLIENT_ID=$(grep '^ARM_CLIENT_ID=' "${SECRETS_FILE}" | cut -d= -f2-)
-  export ARM_CLIENT_SECRET=$(grep '^ARM_CLIENT_SECRET=' "${SECRETS_FILE}" | cut -d= -f2-)
-  export ARM_TENANT_ID=$(grep '^ARM_TENANT_ID=' "${SECRETS_FILE}" | cut -d= -f2-)
-  export ARM_SUBSCRIPTION_ID=$(grep '^ARM_SUBSCRIPTION_ID=' "${SECRETS_FILE}" | cut -d= -f2-)
+  ARM_CLIENT_ID=$(grep '^ARM_CLIENT_ID=' "${SECRETS_FILE}" | cut -d= -f2-)
+  ARM_CLIENT_SECRET=$(grep '^ARM_CLIENT_SECRET=' "${SECRETS_FILE}" | cut -d= -f2-)
+  ARM_TENANT_ID=$(grep '^ARM_TENANT_ID=' "${SECRETS_FILE}" | cut -d= -f2-)
+  ARM_SUBSCRIPTION_ID=$(grep '^ARM_SUBSCRIPTION_ID=' "${SECRETS_FILE}" | cut -d= -f2-)
+  export ARM_CLIENT_ID ARM_CLIENT_SECRET ARM_TENANT_ID ARM_SUBSCRIPTION_ID
 else
   echo "==> No saved deployer credentials at ${SECRETS_FILE} -- using the currently"
   echo "    logged-in az identity instead (must have Owner on ${RESOURCE_GROUP_NAME})."
@@ -135,7 +142,7 @@ echo "════════ terraform destroy (cicd) ════════
 cd "${REPO_ROOT}/examples/self-deploy/cicd"
 terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV}-cicd.tfbackend" 1>/dev/null
 migrate_kubectl_provider
-terraform destroy -auto-approve -compact-warnings -var-file="../../../env/${ENV}.tfvars"
+terraform destroy -auto-approve -compact-warnings -var-file="${CFG_FILE}"
 
 echo
 echo "✓ cicd destroyed for env=${ENV}."
@@ -146,15 +153,33 @@ echo "════════ terraform destroy (bootstrap + cluster + platform
 cd "${REPO_ROOT}/examples/self-deploy/root"
 terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV}.tfbackend" 1>/dev/null
 migrate_kubectl_provider
-if ! terraform destroy -auto-approve -compact-warnings -var-file="../../../env/${ENV}.tfvars"; then
+if ! terraform destroy -auto-approve -compact-warnings -var-file="${CFG_FILE}"; then
   echo "First destroy attempt failed — waiting 60s then retrying once..."
   sleep 60
-  terraform refresh -compact-warnings -var-file="../../../env/${ENV}.tfvars" 2>/dev/null || true
-  terraform destroy -auto-approve -compact-warnings -var-file="../../../env/${ENV}.tfvars"
+  terraform refresh -compact-warnings -var-file="${CFG_FILE}" 2>/dev/null || true
+  terraform destroy -auto-approve -compact-warnings -var-file="${CFG_FILE}"
 fi
 
 echo
 echo "✓ Terraform infrastructure destroyed for env=${ENV}."
+
+# tls.source = "key_vault": the destroy above removed ESO's access to the
+# client's certificate. Remove what self-deploy.sh granted the deployer SP on
+# it too -- a plain az call, so it runs as your own login, like the cleanup
+# steps below.
+if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
+  TLS_KV_SCOPE="$(cfg_get tls.key_vault_id)/secrets/$(cfg_get tls.key_vault_certificate_name)"
+  SP_OBJECT_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].id" -o tsv 2>/dev/null || echo "")
+  if [[ -n "${SP_OBJECT_ID}" ]]; then
+    echo
+    if az role assignment delete --assignee "${SP_OBJECT_ID}" --role "Role Based Access Control Administrator" --scope "${TLS_KV_SCOPE}" >/dev/null 2>&1; then
+      echo "✓ Removed ${SP_NAME}'s access on your Key Vault certificate."
+    else
+      echo "⚠ Couldn't remove ${SP_NAME}'s access on your Key Vault certificate. As an admin of that vault, run:"
+      echo "    az role assignment delete --assignee ${SP_OBJECT_ID} --role \"Role Based Access Control Administrator\" --scope \"${TLS_KV_SCOPE}\""
+    fi
+  fi
+fi
 
 # ── Optional: resource group (cascades to the tfstate storage account) ───────
 echo
@@ -178,7 +203,7 @@ if [[ "${CLEAN_RG}" =~ ^[Yy]$ ]]; then
   # stuck/failed deletion. Treat that specific error as success for polling
   # purposes instead of hammering the API with it 60 times.
   DELETED=false
-  for i in $(seq 1 60); do
+  for _ in $(seq 1 60); do
     EXISTS_OUTPUT=$(az group exists --name "${RESOURCE_GROUP_NAME}" 2>&1)
     if [[ "${EXISTS_OUTPUT}" == "false" ]]; then
       echo "  ✓ ${RESOURCE_GROUP_NAME} deleted."
@@ -224,10 +249,11 @@ if [[ "${CLEAN_SP}" =~ ^[Yy]$ ]]; then
     echo "    Entra app registrations (needs an Entra role, e.g. Application"
     echo "    Administrator, which a scoped deployer SP never has)."
     echo "    Run 'az login' with your admin account, then remove it with:"
-    echo "      az ad sp delete --id \$(az ad sp list --display-name ${SP_NAME} --query '[0].appId' -o tsv)"
+    echo "      az ad sp delete --id \$(az ad sp list --display-name ${SP_NAME} --query \"[?displayName=='${SP_NAME}'] | [0].appId\" -o tsv)"
     echo "    (leaving ${SECRETS_FILE} in place until then)"
   else
-    SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query '[0].appId' -o tsv 2>/dev/null || echo "")
+    # Exact name: --display-name alone matches by prefix.
+    SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].appId" -o tsv 2>/dev/null || echo "")
     if [[ -n "${SP_ID}" && "${SP_ID}" != "null" ]]; then
       az ad sp delete --id "${SP_ID}"
       echo "  Removed ${SP_NAME}."

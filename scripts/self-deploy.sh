@@ -3,10 +3,12 @@
 # self-deploy.sh  —  Azure self-deployment, made easy
 #
 # Usage:  ./scripts/self-deploy.sh <ENV>
-#   ENV   environment name — must have a matching env/<ENV>.tfvars
-#         (e.g. customer)
+#   ENV   environment name — must have matching settings in
+#         env/<ENV>.tfvars.json or env/<ENV>.tfvars (e.g. customer)
 #
 # What it does, in plain terms:
+#   0. Checks the settings and, for a certificate you bring yourself, the
+#      certificate (scripts/preflight.sh) -- before anything is created
 #   1. Registers the Azure resource providers Terraform needs (under YOUR
 #      already-authenticated `az login` identity — this script needs
 #      subscription-level rights throughout)
@@ -19,7 +21,9 @@
 #      also grant a minimal subscription-scoped custom role for purging a
 #      soft-deleted Key Vault. No Entra ID directory role is needed at all --
 #      ESO's workload identity is a plain user-assigned managed identity
-#      (modules/key_vault), not an Entra app registration.
+#      (modules/key_vault), not an Entra app registration. With
+#      tls.source = "key_vault" it also lets the deployer SP grant ESO read
+#      access to that one certificate in your vault (see PERMISSIONS.md).
 #   4. Initializes the Terraform state backend (storage account + container)
 #   5. Optionally runs the actual Terraform deploy — 2 applies (repo root,
 #      then cicd/; down from the original 4 separate layers, but not all the
@@ -34,7 +38,7 @@
 #
 # Requires: az (authenticated with subscription-level rights -- no Entra ID
 #           directory role needed, only Azure RBAC), kubectl, jq, dig,
-#           terraform.
+#           terraform, openssl.
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -53,39 +57,40 @@ set -- "${ARGS[@]}"
 
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 [--skip-dns-wait] <ENV>"
-  echo "  ENV              must have a matching env/<ENV>.tfvars (e.g. customer)"
+  echo "  ENV              must have matching settings in env/<ENV>.tfvars.json"
+  echo "                   or env/<ENV>.tfvars (e.g. customer)"
   echo "  --skip-dns-wait  don't poll for DNS propagation -- print the nameservers"
   echo "                   and continue straight to the cicd apply"
   exit 1
 fi
 ENV="$1"
-TFVARS="${REPO_ROOT}/env/${ENV}.tfvars"
 
-if [[ ! -f "${TFVARS}" ]]; then
-  echo "ERROR: ${TFVARS} not found."
-  exit 1
-fi
-
-for bin in az kubectl jq dig terraform; do
+for bin in az kubectl jq dig terraform openssl; do
   command -v "$bin" >/dev/null 2>&1 || { echo "ERROR: '$bin' is required but not installed."; exit 1; }
 done
+
+# shell_quote <text>: <text> single-quoted for a command printed for someone
+# to paste -- a role condition's "!(" would otherwise set off bash's history
+# expansion ("event not found").
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# shellcheck source=lib/config.sh
+source "${SCRIPT_DIR}/lib/config.sh"
+# Exits with Terraform's own message if a setting is missing or invalid
+# (placeholder subscription ID, dns_zone that isn't a domain, acme_email
+# missing for Let's Encrypt, incomplete tls settings, ...).
+cfg_load "${ENV}"
 
 echo "════════════════════════════════════════════════════════════════"
 echo " Ekai Azure self-deploy — environment: ${ENV}"
 echo "════════════════════════════════════════════════════════════════"
 echo
 
-SUBSCRIPTION_ID=$(grep -E '^subscription_id[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
-[[ -z "${SUBSCRIPTION_ID}" || "${SUBSCRIPTION_ID}" == "00000000-0000-0000-0000-000000000000" ]] && { echo "ERROR: set a real subscription_id in ${TFVARS} first."; exit 1; }
-REGION=$(grep -E '^region[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
-[[ -z "${REGION}" ]] && { echo "ERROR: could not read 'region' from ${TFVARS}"; exit 1; }
-RESOURCE_GROUP_NAME=$(grep -E '^resource_group_name[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
-[[ -z "${RESOURCE_GROUP_NAME}" ]] && { echo "ERROR: could not read 'resource_group_name' from ${TFVARS}"; exit 1; }
-ACME_EMAIL=$(grep -E '^acme_email[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
-[[ -z "${ACME_EMAIL}" || "${ACME_EMAIL}" == "REPLACE_ME" ]] && { echo "ERROR: set a real acme_email in ${TFVARS} first -- cert-manager's Let's Encrypt ACME account registration fails without one."; exit 1; }
-DNS_ZONE=$(grep -E '^dns_zone[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/' || true)
-DOMAIN_RE='^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$'
-[[ "${DNS_ZONE}" =~ ${DOMAIN_RE} ]] || { echo "ERROR: dns_zone in ${TFVARS} must be a real domain you control (e.g. ekai.example.com), got '${DNS_ZONE}' -- every app hostname and the TLS certificate are built on it."; exit 1; }
+SUBSCRIPTION_ID=$(cfg_get subscription_id)
+REGION=$(cfg_get region)
+RESOURCE_GROUP_NAME=$(cfg_get resource_group_name)
+DNS_ZONE=$(cfg_get dns_zone)
+TLS_SOURCE=$(cfg_get tls.source)
 
 az account set --subscription "${SUBSCRIPTION_ID}"
 
@@ -120,12 +125,15 @@ echo "    (this identity needs subscription-level rights to run this script —"
 echo "     it is NOT the identity Terraform will use)"
 echo
 
-CICD_PROVIDER=$(grep -E '^cicd_provider[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/' || true)
-[[ -z "${CICD_PROVIDER}" ]] && CICD_PROVIDER="none"
-if [[ "${CICD_PROVIDER}" == "none" ]]; then
+if [[ "$(cfg_get cicd_provider)" == "none" ]]; then
   echo "==> cicd_provider = \"none\" (self-service) — the cluster/platform"
   echo "    submodules generate DB/ArgoCD credentials directly, no master secret needed."
 fi
+
+# Read-only. Stops here, before anything is created, if the certificate you
+# brought can't work (wrong key, expired, doesn't cover the hostnames, ...).
+"${SCRIPT_DIR}/preflight.sh" "${ENV}"
+echo
 
 OUT_DIR="${REPO_ROOT}/.self-deploy"
 mkdir -p "${OUT_DIR}"
@@ -166,7 +174,7 @@ echo "==> Waiting for registration to complete..."
 UNREGISTERED_PROVIDERS=()
 for PROVIDER in "${REQUIRED_PROVIDERS[@]}"; do
   REGISTERED=0
-  for i in $(seq 1 20); do
+  for _ in $(seq 1 20); do
     STATE=$(az provider show --namespace "${PROVIDER}" --query registrationState -o tsv 2>/dev/null || echo "NotRegistered")
     if [[ "${STATE}" == "Registered" ]]; then
       REGISTERED=1
@@ -203,7 +211,9 @@ echo
 echo "──── Step 3/5: Deployer Service Principal ──────────────────────────"
 SP_NAME="ekai-terraform-${ENV}"
 
-EXISTING_SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query '[0].id' -o tsv 2>/dev/null || echo "")
+# --display-name matches by prefix (ekai-terraform-prod would also find
+# ekai-terraform-prodeu), so the exact name is picked out of the results.
+EXISTING_SP_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].id" -o tsv 2>/dev/null || echo "")
 if [[ -n "${EXISTING_SP_ID}" && "${EXISTING_SP_ID}" != "null" ]]; then
   echo "==> Service principal ${SP_NAME} already exists — reusing (resetting its credential)."
   CRED_JSON=$(az ad sp credential reset --id "${EXISTING_SP_ID}" --years 2 -o json)
@@ -217,7 +227,7 @@ else
   CLIENT_SECRET=$(echo "${CRED_JSON}" | jq -r .password)
   TENANT_ID=$(echo "${CRED_JSON}" | jq -r .tenant)
   echo "==> Waiting for the new service principal to propagate through Entra..."
-  for i in $(seq 1 20); do
+  for _ in $(seq 1 20); do
     if az ad sp show --id "${APP_ID}" >/dev/null 2>&1; then
       echo "✓ Service principal is visible."
       break
@@ -264,6 +274,43 @@ done
 echo "✓ Owner on ${RESOURCE_GROUP_NAME} granted to ${SP_NAME}."
 echo
 
+# tls.source = "key_vault": Terraform (running as the deployer SP) grants
+# ESO's managed identity "Key Vault Secrets User" on the client's
+# certificate. The deployer SP has no rights in the client's vault, so it
+# gets "Role Based Access Control Administrator" on that one certificate,
+# with a condition that lets it assign and remove "Key Vault Secrets User"
+# and nothing else. Granted here, as the admin running this script, because
+# ESO's identity only exists once Terraform has created it.
+if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
+  TLS_KV_SCOPE="$(cfg_get tls.key_vault_id)/secrets/$(cfg_get tls.key_vault_certificate_name)"
+  KV_SECRETS_USER_ROLE_ID="4633458b-17de-408a-b874-0445c86b69e6"
+  TLS_KV_CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${KV_SECRETS_USER_ROLE_ID}})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${KV_SECRETS_USER_ROLE_ID}}))"
+  echo "==> tls.source = key_vault -- letting ${SP_NAME} grant ESO read access to your certificate..."
+  for attempt in $(seq 1 5); do
+    if az role assignment create \
+      --assignee-object-id "${SP_OBJECT_ID}" \
+      --assignee-principal-type ServicePrincipal \
+      --role "Role Based Access Control Administrator" \
+      --scope "${TLS_KV_SCOPE}" \
+      --condition "${TLS_KV_CONDITION}" \
+      --condition-version "2.0" >/dev/null 2>&1; then
+      break
+    fi
+    if [[ "${attempt}" -eq 5 ]]; then
+      echo "ERROR: couldn't grant ${SP_NAME} access on ${TLS_KV_SCOPE}."
+      echo "  Your account needs Owner (or User Access Administrator) on that Key Vault."
+      echo "  If someone else administers it, ask them to run this, then re-run this script:"
+      echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
+      echo "      --role \"Role Based Access Control Administrator\" --scope \"${TLS_KV_SCOPE}\" \\"
+      echo "      --condition $(shell_quote "${TLS_KV_CONDITION}") --condition-version 2.0"
+      exit 1
+    fi
+    sleep $((attempt * 3))
+  done
+  echo "✓ ${SP_NAME} can grant read access to that one certificate, nothing else in the vault."
+  echo
+fi
+
 # Key Vault purge role -- only when purge_vault_on_destroy = true in this
 # env's tfvars (internal fast destroy/reapply test loops; see variables.tf's
 # description of that variable). Left unset/false, this whole block is
@@ -282,8 +329,7 @@ echo
 # grant only that at subscription scope. This role only needs to exist once
 # per subscription, not once per env, so creating it is idempotent across
 # repeated runs.
-PURGE_VAULT_ON_DESTROY=$(grep -E '^purge_vault_on_destroy[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*\(true\|false\).*/\1/' || true)
-if [[ "${PURGE_VAULT_ON_DESTROY}" == "true" ]]; then
+if cfg_bool purge_vault_on_destroy; then
   echo "==> purge_vault_on_destroy = true -- granting the subscription-scoped Key Vault purge role..."
   PURGE_ROLE_NAME="Ekai Key Vault Purge (self-service)"
 
@@ -349,10 +395,10 @@ if [[ ! "${CONFIRM}" =~ ^[Yy]$ ]]; then
   echo "  export ARM_SUBSCRIPTION_ID=${SUBSCRIPTION_ID}"
   echo "  cd ${REPO_ROOT}/examples/self-deploy/root"
   echo "  terraform init -backend-config=../../../env/backend-${ENV}.tfbackend"
-  echo "  terraform apply -var-file=../../../env/${ENV}.tfvars"
+  echo "  terraform apply -var-file=${CFG_FILE}"
   echo "  cd ../cicd"
   echo "  terraform init -backend-config=../../../env/backend-${ENV}-cicd.tfbackend"
-  echo "  terraform apply -var-file=../../../env/${ENV}.tfvars"
+  echo "  terraform apply -var-file=${CFG_FILE}"
   echo
   echo "Generated credentials are saved at: ${SECRETS_FILE}"
   echo "Copy them into your password manager, then delete the file."
@@ -390,7 +436,7 @@ trap restore_subscription_and_warn EXIT
 
 echo "==> Waiting for the new credential to propagate..."
 CREDENTIAL_PROPAGATED=0
-for i in $(seq 1 20); do
+for _ in $(seq 1 20); do
   if ARM_CLIENT_ID="${APP_ID}" ARM_CLIENT_SECRET="${CLIENT_SECRET}" ARM_TENANT_ID="${TENANT_ID}" ARM_SUBSCRIPTION_ID="${SUBSCRIPTION_ID}" \
      az login --service-principal -u "${APP_ID}" -p "${CLIENT_SECRET}" --tenant "${TENANT_ID}" >/dev/null 2>&1; then
     echo "✓ Credential is active."
@@ -462,21 +508,20 @@ echo "════════ terraform apply (bootstrap + cluster + platform) 
 cd "${REPO_ROOT}/examples/self-deploy/root"
 terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV}.tfbackend"
 migrate_kubectl_provider
-terraform apply -auto-approve -compact-warnings -var-file="../../../env/${ENV}.tfvars"
+terraform apply -auto-approve -compact-warnings -var-file="${CFG_FILE}"
 remove_legacy_minio_settings "$(terraform output -raw key_vault_name)" "$(terraform output -raw secrets_name)"
 
 # ── DNS delegation — only when Terraform just created a NEW DNS zone.
 # Delegating dns_zone to Azure's nameservers at your registrar/parent zone is
 # out-of-band and human-timed -- Terraform has no access to do it for you.
-# Until it's done, cert-manager's ACME DNS-01 challenge for the wildcard TLS
-# cert can never succeed (Let's Encrypt can't find the zone via public DNS to
-# verify the challenge record), even though the apply above still succeeds --
+# Until it's done, none of the hostnames resolve, and with Let's Encrypt,
+# cert-manager's ACME DNS-01 challenge for the wildcard TLS cert can never
+# succeed either (Let's Encrypt can't find the zone via public DNS to verify
+# the challenge record), even though the apply above still succeeds --
 # the Certificate resource just sits at READY=False indefinitely, same
 # non-blocking-apply behavior as GCP (unlike AWS's synchronous ACM
 # validation, which blocks the apply itself).
-MANAGE_DNS_ZONE=$(grep -E '^manage_dns_zone[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*\(true\|false\).*/\1/')
-if [[ "${MANAGE_DNS_ZONE}" == "true" ]]; then
-  DNS_ZONE=$(grep -E '^dns_zone[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
+if cfg_bool manage_dns_zone; then
   ZONE_NS=$(terraform output -json dns_zone_name_servers 2>/dev/null | jq -r '.[]' | sed 's/\.$//' | sort)
   if [[ -n "${ZONE_NS}" ]]; then
     echo
@@ -501,10 +546,10 @@ if [[ "${MANAGE_DNS_ZONE}" == "true" ]]; then
         sleep 15
       done
       if [[ "${RESOLVED}" != "${ZONE_NS}" ]]; then
-        echo "⚠ Still not resolving after 10 minutes — the ArgoCD/app TLS cert"
-        echo "  will keep failing until this delegation is correct. cert-manager"
-        echo "  retries automatically in the background once it is; no need to"
-        echo "  re-run this script for that."
+        echo "⚠ Still not resolving after 10 minutes — the ArgoCD/app URLs won't"
+        echo "  work (and a Let's Encrypt cert can't be issued) until this"
+        echo "  delegation is correct. cert-manager retries automatically in the"
+        echo "  background once it is; no need to re-run this script for that."
       fi
     fi
   fi
@@ -515,67 +560,136 @@ echo "════════ terraform apply (cicd) ════════"
 cd "${REPO_ROOT}/examples/self-deploy/cicd"
 terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV}-cicd.tfbackend"
 migrate_kubectl_provider
-terraform apply -auto-approve -compact-warnings -var-file="../../../env/${ENV}.tfvars"
+terraform apply -auto-approve -compact-warnings -var-file="${CFG_FILE}"
 
-# ── Wait for the wildcard TLS certificate to actually be issued ──────────────
+# ── Wait for the wildcard TLS certificate ────────────────────────────────────
 cd "${REPO_ROOT}/examples/self-deploy/root"
 TLS_NAME=$(terraform output -raw tls_name)
+TLS_NAMESPACE=$(terraform output -raw tls_source_namespace)
 AKS_CLUSTER_NAME=$(terraform output -raw aks_cluster_name)
 echo
 echo "==> Fetching cluster credentials..."
 az aks get-credentials --name "${AKS_CLUSTER_NAME}" --resource-group "${RESOURCE_GROUP_NAME}" --overwrite-existing >/dev/null
 
-echo "==> Waiting for the wildcard TLS certificate to be issued..."
-CERT_READY=false
-for i in $(seq 1 4); do
-  if [[ "$(kubectl get certificate "${TLS_NAME}" -n cert-manager -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" == "True" ]]; then
-    CERT_READY=true
-    break
-  fi
-  sleep 30
-done
-
-if [[ "${CERT_READY}" != "true" ]]; then
-  # cert-manager's DNS-01 propagation self-check can get stuck reporting
-  # "not yet propagated" indefinitely even once DNS is genuinely fine --
-  # same class of stale-cache issue GCP's self-deploy.sh works around.
-  echo "⚠ Not ready after 2 minutes -- forcing a fresh cert-manager attempt..."
-  kubectl delete order -n cert-manager --all --ignore-not-found=true >/dev/null 2>&1 || true
-  kubectl delete pod -n cert-manager -l app.kubernetes.io/component=controller --ignore-not-found=true >/dev/null 2>&1 || true
-  kubectl wait --for=condition=Ready pod -n cert-manager -l app.kubernetes.io/component=controller --timeout=90s >/dev/null 2>&1 || true
-
-  for i in $(seq 1 6); do
+TLS_READY=false
+if [[ "${TLS_SOURCE}" == "letsencrypt" ]]; then
+  echo "==> Waiting for the wildcard TLS certificate to be issued..."
+  for _ in $(seq 1 4); do
     if [[ "$(kubectl get certificate "${TLS_NAME}" -n cert-manager -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" == "True" ]]; then
-      CERT_READY=true
+      TLS_READY=true
       break
     fi
     sleep 30
   done
-fi
 
-if [[ "${CERT_READY}" == "true" ]]; then
-  echo "✓ TLS certificate issued."
-else
-  echo "⚠ TLS certificate still not ready -- ArgoCD/app URLs will show cert errors"
-  echo "  until it resolves on its own. Check: kubectl get certificate ${TLS_NAME} -n cert-manager"
-fi
+  if [[ "${TLS_READY}" != "true" ]]; then
+    # cert-manager's DNS-01 propagation self-check can get stuck reporting
+    # "not yet propagated" indefinitely even once DNS is genuinely fine --
+    # same class of stale-cache issue GCP's self-deploy.sh works around.
+    echo "⚠ Not ready after 2 minutes -- forcing a fresh cert-manager attempt..."
+    kubectl delete order -n cert-manager --all --ignore-not-found=true >/dev/null 2>&1 || true
+    kubectl delete pod -n cert-manager -l app.kubernetes.io/component=controller --ignore-not-found=true >/dev/null 2>&1 || true
+    kubectl wait --for=condition=Ready pod -n cert-manager -l app.kubernetes.io/component=controller --timeout=90s >/dev/null 2>&1 || true
 
-# ── Confirm the ArgoCD Ingress actually points at the cert we just issued ────
-# The source cert being Ready only means cert-manager finished -- it says
-# nothing about whether the reflector has mirrored it into argocd's
-# namespace yet, or whether the ArgoCD Ingress's spec.tls[0].secretName
-# still matches that mirrored secret's name. Confirmed live that the two can
-# drift apart (e.g. a manual kubectl edit) with no error anywhere -- nginx
-# just silently falls back to its default fake cert. Verify the live object,
-# don't just trust the Helm release's recorded values.
-if [[ "${CERT_READY}" == "true" ]]; then
-  ARGOCD_NAMESPACE=$(terraform output -raw argocd_namespace)
-  echo "==> Waiting for the reflected cert secret in ${ARGOCD_NAMESPACE} namespace..."
-  if kubectl wait --for=create "secret/${TLS_NAME}" -n "${ARGOCD_NAMESPACE}" --timeout=100s >/dev/null 2>&1; then
-    REFLECTED_READY=true
-  else
-    REFLECTED_READY=false
+    for _ in $(seq 1 6); do
+      if [[ "$(kubectl get certificate "${TLS_NAME}" -n cert-manager -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" == "True" ]]; then
+        TLS_READY=true
+        break
+      fi
+      sleep 30
+    done
   fi
+
+  if [[ "${TLS_READY}" == "true" ]]; then
+    echo "✓ TLS certificate issued."
+  else
+    echo "⚠ TLS certificate still not ready -- ArgoCD/app URLs will show cert errors"
+    echo "  until it resolves on its own. Check: kubectl get certificate ${TLS_NAME} -n cert-manager"
+  fi
+else
+  # file: Terraform wrote the secret itself, so it's already there.
+  # key_vault: ESO has to read it from the client's vault first, and the role
+  # assignment that lets it can take a few minutes to take effect.
+  echo "==> Waiting for your certificate to reach the cluster (${TLS_NAMESPACE}/${TLS_NAME})..."
+  for _ in $(seq 1 20); do
+    if [[ -n "$(kubectl get secret "${TLS_NAME}" -n "${TLS_NAMESPACE}" -o jsonpath='{.data.tls\.crt}' 2>/dev/null)" ]]; then
+      TLS_READY=true
+      break
+    fi
+    sleep 15
+  done
+
+  if [[ "${TLS_READY}" == "true" ]]; then
+    # The same checks preflight.sh ran on the input, now on what the
+    # ingresses will actually serve -- for key_vault, the first chance to
+    # check the certificate at all if your account couldn't read the vault.
+    # shellcheck source=lib/tls.sh
+    source "${SCRIPT_DIR}/lib/tls.sh"
+    TLS_CHECK_DIR=$(mktemp -d)
+    kubectl get secret "${TLS_NAME}" -n "${TLS_NAMESPACE}" -o jsonpath='{.data.tls\.crt}' | openssl base64 -d -A >"${TLS_CHECK_DIR}/tls.crt"
+    kubectl get secret "${TLS_NAME}" -n "${TLS_NAMESPACE}" -o jsonpath='{.data.tls\.key}' | openssl base64 -d -A >"${TLS_CHECK_DIR}/tls.key"
+    echo "==> Checking the certificate the ingresses will serve:"
+    tls_check_pem "${TLS_CHECK_DIR}/tls.crt" "${TLS_CHECK_DIR}/tls.key" "${DNS_ZONE}" \
+      "portal.${DNS_ZONE}" "backend.${DNS_ZONE}" "erd.${DNS_ZONE}" "$(cfg_get argocd_ingress_host)"
+    rm -rf "${TLS_CHECK_DIR:?}"
+    if [[ ${TLS_BLOCKERS} -gt 0 ]]; then
+      echo "⚠ The certificate in the cluster has the problem(s) marked ✗ above -- browsers will reject it."
+      echo "  Fix the certificate at its source (your Key Vault or your files), then re-run this script."
+    fi
+  else
+    echo "⚠ Your certificate still isn't in the cluster after 5 minutes -- ArgoCD/app URLs"
+    echo "  will show cert errors until it is."
+    if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
+      echo "  ESO's status says why: kubectl describe externalsecret ${TLS_NAME} -n ${TLS_NAMESPACE}"
+      echo "  Usual causes: the role assignment is still taking effect (ESO keeps retrying),"
+      echo "  or the vault's firewall blocks the cluster. The cluster's outbound IP, to allow"
+      echo "  on the vault (run as your admin account):"
+      echo "    az network public-ip show --query ipAddress -o tsv --ids \$(az aks show -g ${RESOURCE_GROUP_NAME} -n ${AKS_CLUSTER_NAME} --query 'networkProfile.loadBalancerProfile.effectiveOutboundIPs[0].id' -o tsv)"
+    fi
+  fi
+fi
+
+# ── Confirm the ArgoCD Ingress actually points at the cert ───────────────────
+# The source cert being Ready only means cert-manager (or ESO, or Terraform)
+# finished -- it says nothing about whether the reflector has mirrored it
+# into argocd's namespace yet, or whether the ArgoCD Ingress's
+# spec.tls[0].secretName still matches that mirrored secret's name.
+# Confirmed live that the two can drift apart (e.g. a manual kubectl edit)
+# with no error anywhere -- nginx just silently falls back to its default
+# fake cert. Verify the live object, don't just trust the Helm release's
+# recorded values.
+#
+# A copy also has to come from the current source. After a tls.source
+# switch, the copies from the old source stay until reflector re-lists
+# (hourly): it doesn't copy into a namespace that already holds a copy of
+# something else, and once the old source is deleted it deletes those copies
+# without making new ones. So copies that still don't point at the current
+# source after a minute are deleted and reflector restarted, which copies
+# the current source straight away.
+reflected_from_source() {
+  [[ "$(kubectl get secret "${TLS_NAME}" -n "$1" -o jsonpath='{.metadata.annotations.reflector\.v1\.k8s\.emberstack\.com/reflects}' 2>/dev/null)" == "${TLS_NAMESPACE}/${TLS_NAME}" ]]
+}
+if [[ "${TLS_READY}" == "true" ]]; then
+  ARGOCD_NAMESPACE=$(terraform output -raw argocd_namespace)
+  APP_NAMESPACE=$(cfg_get namespace)
+  echo "==> Waiting for the certificate's copies in ${ARGOCD_NAMESPACE} and ${APP_NAMESPACE}..."
+  REFLECTED_READY=false
+  for attempt in $(seq 1 20); do
+    if reflected_from_source "${ARGOCD_NAMESPACE}" && reflected_from_source "${APP_NAMESPACE}"; then
+      REFLECTED_READY=true
+      break
+    fi
+    if [[ ${attempt} -eq 6 ]]; then
+      echo "  Copies from an earlier certificate source are in the way -- replacing them..."
+      for ns in "${ARGOCD_NAMESPACE}" "${APP_NAMESPACE}"; do
+        if ! reflected_from_source "${ns}"; then
+          kubectl delete secret "${TLS_NAME}" -n "${ns}" --ignore-not-found >/dev/null 2>&1 || true
+        fi
+      done
+      kubectl rollout restart deployment/reflector -n kube-system >/dev/null 2>&1 || true
+    fi
+    sleep 10
+  done
 
   if [[ "${REFLECTED_READY}" == "true" ]]; then
     CURRENT_SECRET_NAME=$(kubectl get ingress argocd-server -n "${ARGOCD_NAMESPACE}" -o jsonpath='{.spec.tls[0].secretName}' 2>/dev/null || true)
@@ -586,7 +700,8 @@ if [[ "${CERT_READY}" == "true" ]]; then
       echo "✓ ArgoCD Ingress now points at ${TLS_NAME}."
     fi
   else
-    echo "⚠ Reflected cert secret never appeared in ${ARGOCD_NAMESPACE} namespace -- ArgoCD URL will show cert errors."
+    echo "⚠ The certificate's copies in ${ARGOCD_NAMESPACE} and ${APP_NAMESPACE} still don't come from ${TLS_NAMESPACE}/${TLS_NAME}"
+    echo "  -- ArgoCD and the app will show certificate errors until they do."
     echo "  Check: kubectl get pods -n kube-system -l app.kubernetes.io/name=reflector"
   fi
 fi

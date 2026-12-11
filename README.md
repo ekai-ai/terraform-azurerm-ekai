@@ -17,8 +17,8 @@ below.
 - [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli),
   authenticated (`az login`) — see [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md) for
   exactly what this identity needs
-- [Terraform](https://developer.hashicorp.com/terraform/install) >= 1.7
-- `kubectl`, `jq`, `dig`
+- [Terraform](https://developer.hashicorp.com/terraform/install) 1.x, 1.9 or later
+- `kubectl`, `jq`, `dig`, `openssl`
 - A domain you can either delegate a subdomain of to Azure DNS, or that
   already has an Azure DNS zone
 
@@ -49,7 +49,8 @@ tables below apply to that one firewall, not just the cluster's.
 | `quay.io`, `ghcr.io`, `registry.k8s.io`, `docker.io` | HTTPS 443 | Container images for ArgoCD/cert-manager, Reflector/External Secrets/Reloader, nginx-ingress, and Redis/Neo4j respectively |
 | `public.ecr.aws` | HTTPS 443 | The `ekai-saas` Helm chart + every app image |
 | `licensing.ekai.ai` | HTTPS 443 | Backend pod's own runtime license checks (not just the installer) |
-| `acme-v02.api.letsencrypt.org` | HTTPS 443 | cert-manager's wildcard cert issuance |
+| `acme-v02.api.letsencrypt.org` | HTTPS 443 | cert-manager's wildcard cert issuance (Let's Encrypt only) |
+| `<your vault>.vault.azure.net` | HTTPS 443 | Reading your certificate (`tls.source = "key_vault"` only) |
 | `api.github.com` | HTTPS 443 | GitHub code sync |
 
 Only if you fill in the optional AWS-SES placeholders in the customer
@@ -67,12 +68,16 @@ cp env/customer.tfvars env/<name>.tfvars
 `<name>` is your choice (e.g. client name) — it's both the filename and the
 argument to `self-deploy.sh` below. Set `env_name` inside the file to the
 same value. Don't edit `env/customer.tfvars` directly — it's the shared
-template.
+template. Deployed with ekai-deployer's `install.sh`? Your settings are
+already in `env/<name>.tfvars.json` — same settings, JSON instead of HCL.
+The scripts read whichever of the two exists; don't keep both.
 
 **Required:** edit `env/<name>.tfvars` and set at minimum `subscription_id`,
-`region`, `env_name`, `resource_group_name`, `dns_zone`, `acme_email` —
-`self-deploy.sh` won't work with placeholder values. Every variable has an
-inline comment; worth a second look before your first deploy:
+`region`, `env_name`, `resource_group_name`, `dns_zone`, and `acme_email`
+unless you bring your own certificate (below) — `self-deploy.sh` checks
+them before it creates anything and stops on placeholder values. Every
+variable has an inline comment; worth a second look before your first
+deploy:
 
 | Variable | What it controls |
 |---|---|
@@ -81,7 +86,63 @@ inline comment; worth a second look before your first deploy:
 | `env_name` | Unique name embedded in every resource this creates — must be unique per deployment |
 | `resource_group_name` | Resource group everything lives in — created by `scripts/init-state-backend.sh`, not by this script directly |
 | `dns_zone` | Domain this deploys under (`portal.<dns_zone>`, `argocd.<dns_zone>`, ...) |
-| `acme_email` | Email for Let's Encrypt certificate notifications — cert-manager's ACME account registration fails without a real one |
+| `acme_email` | Email for Let's Encrypt certificate notifications — cert-manager's ACME account registration fails without a real one. Not needed with your own certificate |
+| `tls` | Where the TLS certificate comes from — Let's Encrypt unless you set it, see below |
+
+### TLS certificate
+
+By default Let's Encrypt issues and renews a wildcard certificate for
+`*.<dns_zone>`. To use your own certificate instead, set `tls` — Let's
+Encrypt (cert-manager) then isn't installed at all. The certificate has to
+cover `*.<dns_zone>`, or at least every hostname served (`portal`,
+`backend`, `erd` and `argocd`, each `.<dns_zone>`).
+
+From your Azure Key Vault — the cluster re-reads it every hour, so when you
+renew it in the vault, the new one is picked up without a redeploy:
+
+```hcl
+tls = {
+  source                     = "key_vault"
+  key_vault_id               = "/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<vault>"
+  key_vault_certificate_name = "<certificate name>"
+}
+```
+
+The vault must use the Azure RBAC permission model and be in the same Entra
+tenant as the subscription, and the certificate's private key must be
+exportable (Key Vault's default). The cluster reaches the vault like any
+client: if the vault's firewall is on, allow the cluster's outbound IP; if its
+public access is off, the cluster needs a route to its private endpoint.
+`preflight.sh` warns about both. `self-deploy.sh` gives the cluster read access to
+that one certificate and nothing else in the vault; see
+[PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md)
+for what that needs from you.
+
+From files — nothing renews these for you: before the certificate expires,
+replace the files and re-run `self-deploy.sh`:
+
+```hcl
+tls = {
+  source    = "file"
+  cert_file = "env/<name>-tls/fullchain.pem" # the certificate, then its intermediate certificate(s)
+  key_file  = "env/<name>-tls/privkey.pem"   # its private key, unencrypted
+}
+```
+
+Relative paths are relative to the repo root. Only have a `.pfx`/`.p12`?
+ekai-deployer's `install.sh` converts it for you; by hand (add `-legacy` to
+each command if OpenSSL 3 rejects an older file):
+
+```bash
+openssl pkcs12 -in cert.pfx -clcerts -nokeys -out leaf.pem
+openssl pkcs12 -in cert.pfx -cacerts -nokeys -out chain.pem
+cat leaf.pem chain.pem > env/<name>-tls/fullchain.pem
+openssl pkcs12 -in cert.pfx -nocerts -nodes -out env/<name>-tls/privkey.pem
+```
+
+`./scripts/preflight.sh <name>` checks your settings and the certificate —
+the key matches, it isn't expired, it covers the hostnames, the chain — and
+changes nothing. `self-deploy.sh` runs it first.
 
 Full reference (every variable, every default): [ARCHITECTURE.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/ARCHITECTURE.md),
 `variables.tf` and `cicd/variables.tf`.
@@ -90,18 +151,19 @@ Full reference (every variable, every default): [ARCHITECTURE.md](https://github
 ./scripts/self-deploy.sh <name>
 ```
 
-The argument to `self-deploy.sh` must match the tfvars filename in `env/`
-(without `.tfvars`) — i.e. whatever you named the copy above. Use a real,
+The argument to `self-deploy.sh` must match the settings filename in `env/`
+(without `.tfvars`/`.tfvars.json`) — i.e. whatever you named the copy above. Use a real,
 unique `env_name` value if you're deploying more than once — every Azure
 resource this creates embeds `env_name` in its name, so re-running with the
 same value modifies the *same* infrastructure rather than creating a second
 one.
 
-`self-deploy.sh` registers the required Azure resource providers, creates
-the resource group, creates the scoped deployer Service Principal Terraform
-needs, initializes the Terraform state backend, then runs both `terraform
-apply` commands for you after one confirmation (it creates real, billable
-Azure resources).
+`self-deploy.sh` checks your settings (`preflight.sh`), registers the
+required Azure resource providers, creates the resource group, creates the
+scoped deployer Service Principal Terraform needs, initializes the Terraform
+state backend, then runs both `terraform apply` commands for you after one
+confirmation (it creates real, billable Azure resources). It ends by
+checking the certificate the ingresses actually serve.
 
 ## After a successful deploy
 
@@ -216,6 +278,16 @@ kubectl delete pod -n cert-manager -l app.kubernetes.io/component=controller
 ```
 
 then check `kubectl get certificate <tls_name output> -n cert-manager`.
+
+**Your Key Vault certificate doesn't reach the cluster** (`tls.source =
+"key_vault"`) — `kubectl describe externalsecret <tls_name output> -n
+ekai-tls` says why. Usually the vault's firewall blocks the cluster's
+outbound IP, or the role assignment `self-deploy.sh` created is still taking
+effect (a few minutes; it retries on its own).
+
+**Replacing a certificate you brought as files** — put the new files where
+`tls.cert_file`/`tls.key_file` point and re-run `self-deploy.sh`. A Terraform
+plan warns once the current one is within 30 days of expiring.
 
 **`Error acquiring the state lock`** — a previous apply/destroy crashed or
 got interrupted after taking the lock but before releasing it (the state

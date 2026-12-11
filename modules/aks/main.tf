@@ -183,28 +183,35 @@ resource "azurerm_monitor_diagnostic_setting" "settings" {
     ignore_changes = [metric, log_analytics_destination_type]
   }
 }
+# cert-manager's identity for Let's Encrypt DNS01 challenges. Not created when
+# the client brings their own certificate: nothing else needs write access to
+# the DNS zone from inside the cluster.
 data "azurerm_dns_zone" "ekai-saas" {
+  count               = var.cert_manager_enabled ? 1 : 0
   name                = var.dns_zone
   resource_group_name = var.resource_group_name
 }
 resource "azurerm_user_assigned_identity" "cert_manager_uami" {
+  count               = var.cert_manager_enabled ? 1 : 0
   name                = "${var.env_name}-cert-uami"
   resource_group_name = var.resource_group_name
   location            = var.region
 }
 resource "azurerm_federated_identity_credential" "cert_manager" {
+  count               = var.cert_manager_enabled ? 1 : 0
   name                = "cert-manager-federation"
   resource_group_name = var.resource_group_name
   issuer              = azurerm_kubernetes_cluster.aks.oidc_issuer_url
   subject             = "system:serviceaccount:cert-manager:cert-manager"
   audience            = ["api://AzureADTokenExchange"]
 
-  parent_id = azurerm_user_assigned_identity.cert_manager_uami.id
+  parent_id = azurerm_user_assigned_identity.cert_manager_uami[0].id
 }
 
 resource "azurerm_role_assignment" "dns_contributor" {
-  scope                = data.azurerm_dns_zone.ekai-saas.id
+  count                = var.cert_manager_enabled ? 1 : 0
+  scope                = data.azurerm_dns_zone.ekai-saas[0].id
   role_definition_name = "DNS Zone Contributor"
-  principal_id         = azurerm_user_assigned_identity.cert_manager_uami.principal_id
+  principal_id         = azurerm_user_assigned_identity.cert_manager_uami[0].principal_id
 }
 

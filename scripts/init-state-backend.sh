@@ -47,29 +47,22 @@ if [[ ! "${ENV}" =~ ^[a-z0-9]{1,11}$ ]]; then
   exit 1
 fi
 
-TFVARS="${REPO_ROOT}/env/${ENV}.tfvars"
-if [[ ! -f "${TFVARS}" ]]; then
-  echo "ERROR: ${TFVARS} not found. Copy env/customer.tfvars to ${TFVARS} and fill it in first."
-  exit 1
-fi
+# shellcheck source=lib/config.sh
+source "${SCRIPT_DIR}/lib/config.sh"
+# Exits if env/<ENV>.tfvars.json / env/<ENV>.tfvars is missing or invalid.
+cfg_load "${ENV}"
+REGION=$(cfg_get region)
+RESOURCE_GROUP_NAME=$(cfg_get resource_group_name)
 
-REGION=$(grep -E '^region[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
-RESOURCE_GROUP_NAME=$(grep -E '^resource_group_name[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/')
-if [[ -z "${REGION}" || -z "${RESOURCE_GROUP_NAME}" ]]; then
-  echo "ERROR: could not extract 'region' and/or 'resource_group_name' from ${TFVARS}"
-  exit 1
-fi
-
-# env_name from tfvars — may differ from the ENV argument (the tfvars
-# filename), e.g. env/acmecorp.tfvars containing env_name = "acmecorp-prod".
+# env_name from the settings — may differ from the ENV argument (the settings
+# filename), e.g. env/acmecorp.tfvars containing env_name = "acmecorpprod".
 # cicd/providers.tf's own data "terraform_remote_state" "combined" block
 # computes the storage account name and state key from var.env_name alone
 # ("ekaiterraform${var.env_name}" / "${var.env_name}/combined.tfstate"),
 # with no access to this script's ENV argument -- diverge the two and this
 # script creates the storage account under one name while cicd's remote-state
 # read looks for a different one that doesn't exist.
-ENV_PREFIX=$(grep -E '^env_name[[:space:]]*=' "${TFVARS}" | head -1 | sed 's/.*=[[:space:]]*"\(.*\)".*/\1/' || true)
-[[ -z "${ENV_PREFIX}" ]] && ENV_PREFIX="${ENV}"
+ENV_PREFIX=$(cfg_get env_name)
 
 if [[ ! "${ENV_PREFIX}" =~ ^[a-z0-9]{1,11}$ ]]; then
   echo "ERROR: env_name ('${ENV_PREFIX}') must be 1-11 lowercase letters/digits only --"
@@ -120,9 +113,11 @@ STORAGE_ACCOUNT_ID=$(az storage account show --name "${STORAGE_ACCOUNT}" --resou
 
 if [[ -n "${CALLER_OBJECT_ID}" ]]; then
   echo "==> Granting Storage Blob Data Contributor to ${CALLER_OBJECT_ID}..."
+  CALLER_TYPE=ServicePrincipal
+  az ad signed-in-user show >/dev/null 2>&1 && CALLER_TYPE=User
   az role assignment create \
     --assignee-object-id "${CALLER_OBJECT_ID}" \
-    --assignee-principal-type $(az ad signed-in-user show >/dev/null 2>&1 && echo "User" || echo "ServicePrincipal") \
+    --assignee-principal-type "${CALLER_TYPE}" \
     --role "Storage Blob Data Contributor" \
     --scope "${STORAGE_ACCOUNT_ID}" >/dev/null 2>&1 || \
     echo "    (role assignment already exists or is still propagating — safe to ignore if init succeeds)"
@@ -166,6 +161,6 @@ echo ""
 echo "✓ Done. Backend files written to ${ENV_DIR}/backend-${ENV}.tfbackend and backend-${ENV}-cicd.tfbackend"
 echo ""
 echo "Apply order:"
-echo "  cd examples/self-deploy/root && terraform init -backend-config=../../../env/backend-${ENV}.tfbackend && terraform apply -var-file=../../../env/${ENV}.tfvars"
-echo "  cd ../cicd                   && terraform init -backend-config=../../../env/backend-${ENV}-cicd.tfbackend && terraform apply -var-file=../../../env/${ENV}.tfvars"
+echo "  cd examples/self-deploy/root && terraform init -backend-config=../../../env/backend-${ENV}.tfbackend && terraform apply -var-file=${CFG_FILE}"
+echo "  cd ../cicd                   && terraform init -backend-config=../../../env/backend-${ENV}-cicd.tfbackend && terraform apply -var-file=${CFG_FILE}"
 echo "(scripts/self-deploy.sh does both of these for you, in order.)"

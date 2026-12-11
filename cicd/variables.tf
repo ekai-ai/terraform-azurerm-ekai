@@ -149,13 +149,35 @@ variable "aws_ecr_secret_access_key" {
 # ═══════════════════════════════════════════════════════════════════════════
 
 variable "existing_image_registry_base_url" {
-  type    = string
-  default = ""
+  description = "cicd_provider = \"none\" only: registry the app images are pulled from, as host/path (no https:// or oci:// prefix). Null (or \"\", as older settings files have it) uses Ekai's public registry, public.ecr.aws/s7m9t1b0 -- set it only if you mirror the images."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.existing_image_registry_base_url == null || var.existing_image_registry_base_url == "" || can(regex("^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*$", var.existing_image_registry_base_url))
+    error_message = "existing_image_registry_base_url must be a registry host and path, like \"public.ecr.aws/s7m9t1b0\" -- no https:// or oci:// prefix, no trailing slash."
+  }
+
+  validation {
+    condition     = var.existing_image_registry_base_url == null || var.existing_image_registry_base_url == "" || var.cicd_provider == "none"
+    error_message = "existing_image_registry_base_url only applies when cicd_provider = \"none\"; with github_actions the pipeline decides where images come from. Remove it."
+  }
 }
 
 variable "helm_chart_repo_url" {
-  type    = string
-  default = ""
+  description = "cicd_provider = \"none\" only: OCI registry the ekai-saas chart is pulled from, as host/path (no oci:// prefix, no chart name). Null (or \"\", as older settings files have it) uses Ekai's public one, public.ecr.aws/s7m9t1b0/ekai-helm -- set it only if you mirror the chart."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.helm_chart_repo_url == null || var.helm_chart_repo_url == "" || can(regex("^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*$", var.helm_chart_repo_url))
+    error_message = "helm_chart_repo_url must be a registry host and path, like \"public.ecr.aws/s7m9t1b0/ekai-helm\" -- no oci:// prefix, no trailing slash, no chart name."
+  }
+
+  validation {
+    condition     = var.helm_chart_repo_url == null || var.helm_chart_repo_url == "" || var.cicd_provider == "none"
+    error_message = "helm_chart_repo_url only applies when cicd_provider = \"none\"; with github_actions ArgoCD deploys from the manifests repo instead. Remove it."
+  }
 }
 
 variable "helm_chart_version" {

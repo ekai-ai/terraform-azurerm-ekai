@@ -1,7 +1,7 @@
 # Required because the kubectl provider is not in the default registry namespace.
 # Terraform must know to fetch `alekc/kubectl` (not `hashicorp/kubectl`).
 terraform {
-  required_version = ">= 1.5"
+  required_version = "~> 1.9"
 
   required_providers {
     kubectl = {

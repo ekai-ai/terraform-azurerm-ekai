@@ -106,10 +106,12 @@ echo "  resource_group_name: ${RESOURCE_GROUP_NAME:-<not found, left as template
 echo "  subscription_id:     ${SUBSCRIPTION_ID:-<not found, left as template default>}"
 
 TFVARS_OUT="${REPO_ROOT}/env/${ENV}.tfvars"
-if [[ -f "${TFVARS_OUT}" ]]; then
-  echo "ERROR: ${TFVARS_OUT} already exists -- not overwriting. Delete it first if you want to regenerate."
-  exit 1
-fi
+for existing in "${TFVARS_OUT}" "${TFVARS_OUT}.json"; do
+  if [[ -f "${existing}" ]]; then
+    echo "ERROR: ${existing} already exists -- not overwriting. Delete it first if you want to regenerate."
+    exit 1
+  fi
+done
 
 echo "==> Writing ${TFVARS_OUT}..."
 sed \

@@ -11,7 +11,7 @@
 # ──────────────────────────────────────────────────────────────────────────────
 
 terraform {
-  required_version = ">= 1.5"
+  required_version = "~> 1.9"
 
   # No backend block here — this directory is a reusable Terraform module
   # (a plain relative `source` for anyone using this repo directly), not a

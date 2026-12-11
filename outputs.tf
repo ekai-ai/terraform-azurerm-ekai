@@ -45,7 +45,6 @@ output "aks_cluster_name" {
   description = "AKS cluster name — use with: az aks get-credentials --name <this> --resource-group <resource_group_name>"
   value       = module.cluster.aks_cluster_name
 }
-
 output "region" {
   description = "Azure region this was deployed into."
   value       = var.region
@@ -62,8 +61,18 @@ output "secrets_name" {
 }
 
 output "tls_name" {
-  description = "Name of the wildcard TLS Certificate/Secret actually used (whichever var.tls_name was set to, or the generated default). scripts/self-deploy.sh polls `kubectl get certificate <this> -n cert-manager` to confirm issuance."
+  description = "Name of the wildcard TLS Certificate/Secret actually used (whichever var.tls_name was set to, or the generated default). scripts/self-deploy.sh waits for it in tls_source_namespace, then in argocd_namespace."
   value       = local.tls_name
+}
+
+output "tls_source" {
+  description = "Where the wildcard certificate comes from: \"letsencrypt\", \"key_vault\" or \"file\" (var.tls.source)."
+  value       = var.tls.source
+}
+
+output "tls_source_namespace" {
+  description = "Namespace holding the wildcard TLS secret that reflector copies into the app and ArgoCD namespaces: cert-manager for Let's Encrypt, ekai-tls for the client's own certificate."
+  value       = module.platform.tls_source_namespace
 }
 
 output "argocd_namespace" {

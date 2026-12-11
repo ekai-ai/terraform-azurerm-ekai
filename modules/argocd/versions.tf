@@ -3,7 +3,7 @@
 # `hashicorp/kubectl`) -- same fix as modules/cert-manager and
 # modules/external_secrets.
 terraform {
-  required_version = ">= 1.5"
+  required_version = "~> 1.9"
 
   required_providers {
     kubectl = {

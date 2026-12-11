@@ -14,8 +14,10 @@
 # ──────────────────────────────────────────────────────────────────────────────
 
 terraform {
-  # 1.7+ for for_each on the import block at the bottom of this file.
-  required_version = ">= 1.7"
+  # 1.9+ for the repo root's variable validations that check one variable
+  # against another (and 1.7+ for for_each on the import block below); below
+  # 2.0, so a new major version can't change behaviour unnoticed.
+  required_version = "~> 1.9"
 
   # Partial backend config — provide per-environment via -backend-config flag.
   # Example:
@@ -56,7 +58,23 @@ terraform {
       source  = "alekc/kubectl"
       version = "~> 3.0"
     }
+    tls = {
+      source  = "hashicorp/tls"
+      version = "~> 4.0"
+    }
   }
+}
+
+# tls.source = "file": the settings file names the certificate and key files,
+# relative to the repo root (where env/ is) unless absolute -- not to this
+# directory, which is where Terraform runs. A missing file becomes null here
+# and fails the plan in modules/tls_secret instead of here, so a destroy still
+# works after the files are gone.
+locals {
+  tls_files = var.tls.source == "file" ? {
+    for k, p in { certificate_pem = var.tls.cert_file, private_key_pem = var.tls.key_file } :
+    k => startswith(pathexpand(p), "/") ? pathexpand(p) : "${path.module}/../../../${p}"
+  } : {}
 }
 
 module "infra" {
@@ -104,24 +122,36 @@ module "infra" {
   argocd_admin_password_hashed        = var.argocd_admin_password_hashed
   acme_email                          = var.acme_email
   cluster_issuer_name                 = var.cluster_issuer_name
-  redis_namespace                     = var.redis_namespace
-  redis_chart_version                 = var.redis_chart_version
-  reloader_chart_version              = var.reloader_chart_version
-  eso_chart_version                   = var.eso_chart_version
-  redis_replica_count                 = var.redis_replica_count
-  redis_persistence_size              = var.redis_persistence_size
-  redis_storage_class                 = var.redis_storage_class
-  redis_metrics_enabled               = var.redis_metrics_enabled
-  redis_network_policy_enabled        = var.redis_network_policy_enabled
-  neo4j_namespace                     = var.neo4j_namespace
-  neo4j_chart_version                 = var.neo4j_chart_version
-  neo4j_storage_size                  = var.neo4j_storage_size
-  neo4j_storage_class                 = var.neo4j_storage_class
-  neo4j_memory_request                = var.neo4j_memory_request
-  neo4j_memory_limit                  = var.neo4j_memory_limit
-  neo4j_cpu_request                   = var.neo4j_cpu_request
-  neo4j_cpu_limit                     = var.neo4j_cpu_limit
-  secret_value_overrides              = var.secret_value_overrides
+  charts                              = var.charts
+  # Each source gets only its own settings: a Key Vault ID left in the
+  # settings file after switching to another source is ignored, not passed on.
+  tls = {
+    source                     = var.tls.source
+    key_vault_id               = var.tls.source == "key_vault" ? var.tls.key_vault_id : null
+    key_vault_certificate_name = var.tls.source == "key_vault" ? var.tls.key_vault_certificate_name : null
+  }
+  tls_certificate = var.tls.source == "file" ? {
+    certificate_pem = try(file(local.tls_files.certificate_pem), null)
+    private_key_pem = try(file(local.tls_files.private_key_pem), null)
+  } : null
+  redis_namespace              = var.redis_namespace
+  redis_chart_version          = var.redis_chart_version
+  reloader_chart_version       = var.reloader_chart_version
+  eso_chart_version            = var.eso_chart_version
+  redis_replica_count          = var.redis_replica_count
+  redis_persistence_size       = var.redis_persistence_size
+  redis_storage_class          = var.redis_storage_class
+  redis_metrics_enabled        = var.redis_metrics_enabled
+  redis_network_policy_enabled = var.redis_network_policy_enabled
+  neo4j_namespace              = var.neo4j_namespace
+  neo4j_chart_version          = var.neo4j_chart_version
+  neo4j_storage_size           = var.neo4j_storage_size
+  neo4j_storage_class          = var.neo4j_storage_class
+  neo4j_memory_request         = var.neo4j_memory_request
+  neo4j_memory_limit           = var.neo4j_memory_limit
+  neo4j_cpu_request            = var.neo4j_cpu_request
+  neo4j_cpu_limit              = var.neo4j_cpu_limit
+  secret_value_overrides       = var.secret_value_overrides
 }
 
 # Non-self-service only (cicd_provider != "none"): the client seeds the master

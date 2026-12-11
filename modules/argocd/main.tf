@@ -9,7 +9,7 @@ resource "helm_release" "argocd" {
   namespace  = kubernetes_namespace.argocd.metadata[0].name
   chart      = "argo-cd"
   repository = "https://argoproj.github.io/argo-helm"
-  #version    = "9.3.4"         # Latest stable version
+  version    = var.chart_version
   #create_namespace = false
   #wait             = true
   #atomic           = true
@@ -78,12 +78,12 @@ resource "helm_release" "argocd" {
     },
 
     # NOTE: NO `cert-manager.io/cluster-issuer` annotation here. The wildcard
-    # cert (`*.<dns_zone>`) issued by the cert-manager Terraform module is
-    # reflected into the argocd namespace as `<env>-ekai-wildcard-tls`. Adding
-    # the annotation would make cert-manager auto-create a per-Ingress
-    # Certificate that overwrites the wildcard secret with a single-host cert
-    # → all other Ingresses fall back to the fake fallback cert. Always rely
-    # on the reflected secret. See docs/RUNBOOK.md § "Wildcard cert rule".
+    # cert (`*.<dns_zone>`) -- issued by modules/cert-manager, or the client's
+    # own from modules/tls_secret -- is reflected into the argocd namespace as
+    # `<env>-ekai-wildcard-tls`. Adding the annotation would make cert-manager
+    # auto-create a per-Ingress Certificate that overwrites the wildcard
+    # secret with a single-host cert → all other Ingresses fall back to the
+    # fake fallback cert. Always rely on the reflected secret.
 
     {
       name  = "server.ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/rewrite-target"
@@ -112,6 +112,7 @@ resource "helm_release" "argocd_image_updater" {
   namespace       = kubernetes_namespace.argocd.metadata[0].name
   chart           = "argocd-image-updater"
   repository      = "https://argoproj.github.io/argo-helm"
+  version         = var.image_updater_chart_version
   timeout         = 1800
   cleanup_on_fail = true
 

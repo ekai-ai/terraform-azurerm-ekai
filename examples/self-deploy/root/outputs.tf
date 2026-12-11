@@ -49,6 +49,14 @@ output "tls_name" {
   value = module.infra.tls_name
 }
 
+output "tls_source" {
+  value = module.infra.tls_source
+}
+
+output "tls_source_namespace" {
+  value = module.infra.tls_source_namespace
+}
+
 output "aks_host" {
   value     = module.infra.aks_host
   sensitive = true

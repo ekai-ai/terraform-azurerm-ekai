@@ -33,8 +33,8 @@ module "cicd" {
   aws_ecr_access_key_id     = var.aws_ecr_access_key_id
   aws_ecr_secret_access_key = var.aws_ecr_secret_access_key
 
-  existing_image_registry_base_url = var.existing_image_registry_base_url
-  helm_chart_repo_url              = var.helm_chart_repo_url
+  existing_image_registry_base_url = coalesce(var.existing_image_registry_base_url, "public.ecr.aws/s7m9t1b0")
+  helm_chart_repo_url              = coalesce(var.helm_chart_repo_url, "public.ecr.aws/s7m9t1b0/ekai-helm")
   helm_chart_version               = var.helm_chart_version
   image_tag                        = var.image_tag
   ingress_class_name               = var.ingress_class_name

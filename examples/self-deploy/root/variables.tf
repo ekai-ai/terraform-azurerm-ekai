@@ -16,6 +16,16 @@
 variable "subscription_id" {
   description = "Azure subscription ID. Same subscription for every submodule."
   type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", var.subscription_id))
+    error_message = "subscription_id isn't a subscription ID: it must be a GUID, 8-4-4-4-12 hex digits (e.g. 1b2c3d4e-0000-4a5b-8c9d-0123456789ab). Copy it from the Azure Portal (Subscriptions) or `az account show --query id -o tsv`."
+  }
+
+  validation {
+    condition     = var.subscription_id != "00000000-0000-0000-0000-000000000000"
+    error_message = "subscription_id is still the template's 00000000-0000-0000-0000-000000000000 placeholder. Set it to the ID of the subscription to deploy into."
+  }
 }
 
 variable "purge_vault_on_destroy" {
@@ -59,6 +69,11 @@ variable "resource_group_name" {
 variable "dns_zone" {
   description = "DNS zone for this env (e.g. client1.ekai.ai). Created by the bootstrap submodule when manage_dns_zone = true."
   type        = string
+
+  validation {
+    condition     = can(regex("^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}$", var.dns_zone))
+    error_message = "dns_zone must be a real domain you control (e.g. ekai.example.com) -- every app hostname and the TLS certificate are built on it."
+  }
 }
 
 variable "secrets_name" {
@@ -86,9 +101,46 @@ variable "argocd_ingress_host" {
 }
 
 variable "tls_name" {
-  description = "Name of the Kubernetes Secret holding the wildcard TLS certificate, reflected across namespaces by the cert-manager submodule's reflector release. Defaults to \"<env_name>-ekai-wildcard-tls\"."
+  description = "Name of the Kubernetes Secret holding the wildcard TLS certificate, which reflector copies into the app and ArgoCD namespaces. Defaults to \"<env_name>-ekai-wildcard-tls\"."
   type        = string
   default     = null
+}
+
+variable "tls" {
+  description = <<-EOT
+    Where the wildcard certificate for *.<dns_zone> comes from -- see the repo
+    root's variable of the same name. Here, tls.source = "file" takes file
+    paths instead of PEM content: cert_file (the certificate followed by its
+    intermediate certificate(s)) and key_file (its unencrypted private key),
+    absolute or relative to the repo root.
+  EOT
+  type = object({
+    source                     = optional(string, "letsencrypt")
+    key_vault_id               = optional(string)
+    key_vault_certificate_name = optional(string)
+    cert_file                  = optional(string)
+    key_file                   = optional(string)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = contains(["letsencrypt", "key_vault", "file"], var.tls.source)
+    error_message = "tls.source must be \"letsencrypt\", \"key_vault\" or \"file\"."
+  }
+
+  validation {
+    condition = var.tls.source != "key_vault" || (
+      can(regex("(?i)^/subscriptions/[0-9a-f-]{36}/resourceGroups/[^/]+/providers/Microsoft\\.KeyVault/vaults/[a-z0-9-]{3,24}$", var.tls.key_vault_id))
+      && can(regex("^[0-9A-Za-z-]{1,127}$", var.tls.key_vault_certificate_name))
+    )
+    error_message = "tls.source = \"key_vault\" needs tls.key_vault_id (the vault's resource ID, /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.KeyVault/vaults/<name>) and tls.key_vault_certificate_name (the certificate's name in that vault)."
+  }
+
+  validation {
+    condition     = var.tls.source != "file" || (try(trimspace(var.tls.cert_file), "") != "" && try(trimspace(var.tls.key_file), "") != "")
+    error_message = "tls.source = \"file\" needs tls.cert_file and tls.key_file: paths to the PEM certificate (followed by its intermediates) and its private key, absolute or relative to the repo root."
+  }
 }
 
 variable "rbac_principal_ids" {
@@ -163,11 +215,14 @@ variable "pri_sub_3_cidr" {
 
 variable "cluster_name" {
   type        = string
-  description = "AKS cluster name."
+  description = "AKS cluster name. Defaults to \"ekai-saas-aks-<env_name>\"."
+  default     = null
 }
 
 variable "cluster_version" {
-  type = string
+  type        = string
+  description = "Kubernetes version. Null (the default) uses AKS's default version for the region when the cluster is created. Later changes are ignored -- upgrade AKS itself."
+  default     = null
 }
 
 variable "sku_tier" {
@@ -183,7 +238,9 @@ variable "zones" {
 }
 
 variable "vm_size" {
-  type = string
+  type        = string
+  description = "VM SKU for the system node pool."
+  default     = "Standard_D2as_v5"
 }
 
 variable "system_node_pool_min_count" {
@@ -199,18 +256,23 @@ variable "system_node_pool_max_count" {
 variable "app_vm_size" {
   type        = string
   description = "VM SKU for the app (user) node pool where all workloads run."
+  default     = "Standard_D4as_v5"
 }
 
 variable "app_node_pool_min_count" {
-  type = number
+  type    = number
+  default = 2
 }
 
 variable "app_node_pool_max_count" {
-  type = number
+  type    = number
+  default = 6
 }
 
 variable "log_analytics_workspace_name" {
-  type = string
+  type        = string
+  description = "Log Analytics workspace for AKS monitoring. Defaults to \"ekaiaksworkspace-<env_name>\"."
+  default     = null
 }
 
 variable "postgresql_version" {
@@ -270,19 +332,38 @@ variable "argocd_admin_password_hashed" {
 }
 
 variable "acme_email" {
-  description = "Email address registered with Let's Encrypt for certificate expiry notifications."
+  description = "Email address registered with Let's Encrypt for certificate expiry notifications. Required when tls.source = \"letsencrypt\" (the default), ignored otherwise."
   type        = string
+  default     = null
 
   validation {
-    condition     = var.acme_email != "" && var.acme_email != "REPLACE_ME" && can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.acme_email))
-    error_message = "acme_email must be a real email address -- got empty, the literal placeholder \"REPLACE_ME\", or something that doesn't look like an email."
+    condition     = var.tls.source != "letsencrypt" || (var.acme_email != "REPLACE_ME" && can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.acme_email)))
+    error_message = "acme_email must be a real email address when tls.source is \"letsencrypt\" (the default) -- got nothing, the literal placeholder \"REPLACE_ME\", or something that doesn't look like an email."
   }
 }
 
 variable "cluster_issuer_name" {
-  description = "Which ClusterIssuer the wildcard Certificate uses — \"letsencrypt-prod\" (default, a real browser-trusted cert) or \"letsencrypt-staging\" to avoid Let's Encrypt's production rate limit during repeated apply/destroy test cycles."
+  description = "Which ClusterIssuer the wildcard Certificate uses — \"letsencrypt-prod\" (default, a real browser-trusted cert) or \"letsencrypt-staging\" to avoid Let's Encrypt's production rate limit during repeated apply/destroy test cycles. tls.source = \"letsencrypt\" only."
   type        = string
   default     = "letsencrypt-prod"
+}
+
+variable "charts" {
+  description = "Helm chart versions for the platform charts below. Pinned so every install and re-apply gets the version tested here -- an unpinned chart moves to the newest release on the next apply. Change one only to upgrade that chart on purpose."
+  type = object({
+    argo_cd              = optional(string, "10.20.6")
+    argocd_image_updater = optional(string, "1.5.1")
+    cert_manager         = optional(string, "1.14.2")
+    ingress_nginx        = optional(string, "4.15.1")
+    reflector            = optional(string, "10.0.81")
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for name, version in var.charts : can(regex("^v?[0-9]+\\.[0-9]+\\.[0-9]+", version))])
+    error_message = "Each charts version must be a full chart version, like \"10.20.4\". A partial one like \"10.20\" would only fail at apply, when Helm can't find it."
+  }
 }
 
 variable "redis_namespace" {

@@ -10,6 +10,14 @@
 #   - the names Azure makes globally unique: the Terraform state storage
 #     account (built from env_name) and the Key Vault -- free, or already
 #     this env's own
+#   - the cluster's internal address ranges against the VNet's and AKS's
+#     reserved ones, and with your own VNet (network.vnet_id): that it's in
+#     `region`, that the subnets exist, the AKS subnet isn't delegated and
+#     has a free address for every node (and pod, with classic Azure CNI),
+#     the PostgreSQL subnet is delegated to PostgreSQL and big enough; with
+#     warnings for what can stop traffic without failing the deploy: custom
+#     DNS servers, a network security group or a default route through a
+#     firewall on the AKS subnet, ranges that overlap peered networks
 #   - the TLS certificate, when you bring your own (tls.source):
 #       file      -- the files exist, the key is unencrypted and belongs to
 #                    the certificate, it isn't expired (warns under 30 days),
@@ -44,6 +52,10 @@ done
 source "${SCRIPT_DIR}/lib/config.sh"
 # shellcheck source=lib/checks.sh
 source "${SCRIPT_DIR}/lib/checks.sh"
+# shellcheck source=lib/azure.sh
+source "${SCRIPT_DIR}/lib/azure.sh"
+# shellcheck source=lib/net.sh
+source "${SCRIPT_DIR}/lib/net.sh"
 # shellcheck source=lib/tls.sh
 source "${SCRIPT_DIR}/lib/tls.sh"
 
@@ -56,11 +68,6 @@ TLS_SOURCE=$(cfg_get tls.source)
 # Every hostname served: the ekai-saas chart's ingress (portal, backend, erd)
 # and ArgoCD's.
 HOSTS=("portal.${DNS_ZONE}" "backend.${DNS_ZONE}" "erd.${DNS_ZONE}" "$(cfg_get argocd_ingress_host)")
-
-# Lowercase, no spaces, for comparing Azure names: a location comes back as
-# "northeurope" in some places and "North Europe" in others, and resource
-# group names are case-insensitive.
-azure_name_key() { tr -d ' ' <<<"$1" | tr '[:upper:]' '[:lower:]'; }
 
 # The two names Azure makes unique across all of Azure, checked before
 # anything is created. A name that's already this env's (a re-run) is fine.
@@ -109,6 +116,188 @@ check_names() {
     false) check_fail "Key Vault name ${kv} is taken somewhere else in Azure (vault names are global). Set key_vault_name to another name." ;;
     *) check_warn "couldn't check whether Key Vault name ${kv} is free (Microsoft.KeyVault may not be registered in this subscription yet)." ;;
   esac
+}
+
+# The settings holding the cluster's internal ranges: services, and pods
+# with overlay (classic Azure CNI gives pods VNet addresses instead).
+cluster_range_settings() {
+  echo "network.service_cidr"
+  if [[ "$(cfg_get network.plugin_mode)" == "overlay" ]]; then
+    echo "network.pod_cidr"
+  fi
+}
+
+# check_ranges <VNet description> <VNet range>...: the cluster's internal
+# ranges can't overlap the VNet, and neither those nor the VNet can overlap
+# what AKS reserves. modules/aks makes the same check when it plans; this one
+# runs before anything is created.
+check_ranges() {
+  local vnet="$1" key range other found=0
+  shift
+  for key in $(cluster_range_settings); do
+    range=$(cfg_get "${key}")
+    for other in "$@"; do
+      if cidr_overlap "${range}" "${other}"; then
+        check_fail "${key} ${range} overlaps ${other} in ${vnet}. Pick a range outside the VNet."
+        found=1
+      fi
+    done
+    for other in ${AKS_RESERVED_RANGES}; do
+      if cidr_overlap "${range}" "${other}"; then
+        check_fail "${key} ${range} overlaps ${other}, which AKS reserves. Pick another range."
+        found=1
+      fi
+    done
+  done
+  for range in "$@"; do
+    for other in ${AKS_RESERVED_RANGES}; do
+      if cidr_overlap "${range}" "${other}"; then
+        check_fail "${range} in ${vnet} overlaps ${other}, which AKS reserves, so AKS can't use that VNet."
+        found=1
+      fi
+    done
+  done
+  if [[ ${found} -eq 0 ]]; then
+    check_ok "no overlap between the cluster's internal ranges, ${vnet} and AKS's reserved ranges"
+  fi
+}
+
+# Your own VNet (network.vnet_id): the checks only Azure's view of the
+# network can answer -- where it is, what's already in the subnets, what's
+# attached to them. Terraform checks the region and the AKS subnet's size
+# again when it plans.
+check_network() {
+  local sub rg region vnet_id aks_subnet_id pg_subnet_id vnet_rg vnet_name tmp
+  local vnet_json usage_json aks_json pg_json location dns peered key range other
+  local delegations nsg route_table default_hop prefix sys app max_nodes needed free aks_err
+  sub=$(cfg_get subscription_id)
+  rg=$(cfg_get resource_group_name)
+  region=$(cfg_get region)
+  vnet_id=$(cfg_get network.vnet_id)
+  aks_subnet_id=$(cfg_get network.aks_subnet_id)
+  pg_subnet_id=$(cfg_get network.postgres_subnet_id)
+  vnet_rg=$(cut -d/ -f5 <<<"${vnet_id}")
+  vnet_name="${vnet_id##*/}"
+  tmp=$(mktemp -d)
+
+  echo "  Network: your VNet ${vnet_name} in resource group ${vnet_rg}"
+  if ! vnet_json=$(az network vnet show --ids "${vnet_id}" -o json 2>"${tmp}/err"); then
+    check_fail "can't read VNet ${vnet_id} -- check network.vnet_id, and that your account can see it ($(head -1 "${tmp}/err"))."
+    rm -rf "${tmp:?}"
+    return 0
+  fi
+
+  location=$(jq -r '.location' <<<"${vnet_json}")
+  if [[ "$(azure_name_key "${location}")" == "$(azure_name_key "${region}")" ]]; then
+    check_ok "${vnet_name} is in ${region}"
+  else
+    check_fail "${vnet_name} is in ${location}, but region is ${region}. AKS and PostgreSQL have to be in the VNet's region."
+  fi
+
+  # Word-split on purpose: address prefixes have no spaces.
+  # shellcheck disable=SC2046
+  check_ranges "${vnet_name}" $(jq -r '.addressSpace.addressPrefixes[]' <<<"${vnet_json}")
+  peered=$(jq -r '[.virtualNetworkPeerings[]?.remoteAddressSpace.addressPrefixes[]?] | unique | .[]' <<<"${vnet_json}")
+  for key in $(cluster_range_settings); do
+    range=$(cfg_get "${key}")
+    for other in ${peered}; do
+      if cidr_overlap "${range}" "${other}"; then
+        check_warn "${key} ${range} overlaps ${other}, in a network peered with ${vnet_name}: the cluster can't reach addresses there. If it needs anything there, pick another range."
+      fi
+    done
+  done
+
+  # The database's private DNS zone is linked to the VNet; the VNet's own DNS
+  # servers only answer for it if they forward to Azure DNS.
+  dns=$(jq -r '.dhcpOptions.dnsServers // [] | join(", ")' <<<"${vnet_json}")
+  if [[ -n "${dns}" ]]; then
+    check_warn "${vnet_name} uses its own DNS servers (${dns}). The cluster can only find the PostgreSQL server if they forward *.postgres.database.azure.com to Azure DNS (168.63.129.16)."
+  fi
+
+  aks_json=$(jq --arg id "${aks_subnet_id}" '.subnets[]? | select((.id | ascii_downcase) == ($id | ascii_downcase))' <<<"${vnet_json}")
+  pg_json=$(jq --arg id "${pg_subnet_id}" '.subnets[]? | select((.id | ascii_downcase) == ($id | ascii_downcase))' <<<"${vnet_json}")
+
+  if [[ -z "${aks_json}" ]]; then
+    check_fail "${vnet_name} has no subnet ${aks_subnet_id##*/} -- check network.aks_subnet_id."
+  else
+    if azure_reserved_subnet "${aks_subnet_id##*/}"; then
+      check_fail "${aks_subnet_id##*/} is a name Azure keeps for its own gateways and appliances; AKS can't go in it."
+    fi
+    delegations=$(jq -r '[.delegations[]?.serviceName] | join(", ")' <<<"${aks_json}")
+    if [[ -n "${delegations}" ]]; then
+      check_fail "AKS can't use ${aks_subnet_id##*/}: it's delegated to ${delegations}. Pick a subnet without a delegation for network.aks_subnet_id."
+    fi
+
+    # Free addresses, on a first install only: on a re-run the cluster's own
+    # nodes already hold theirs. Same count as modules/aks: the autoscalers'
+    # maximum plus upgrade surge (60% system, 50% apps), times 31 with
+    # classic Azure CNI (30 pods per node plus the node).
+    if aks_err=$(az aks show --resource-group "${rg}" --name "$(cfg_get cluster_name)" --subscription "${sub}" -o none 2>&1); then
+      check_ok "the cluster already exists in ${aks_subnet_id##*/} (a re-run)"
+    elif grep -qE 'ResourceNotFound|ResourceGroupNotFound' <<<"${aks_err}"; then
+      sys=$(cfg_get system_node_pool_max_count)
+      app=$(cfg_get app_node_pool_max_count)
+      max_nodes=$((sys + (sys * 6 + 9) / 10 + app + (app + 1) / 2))
+      needed=${max_nodes}
+      [[ "$(cfg_get network.plugin_mode)" == "overlay" ]] || needed=$((max_nodes * 31))
+      # The VNet's usages API: az has no command for it.
+      usage_json=$(az rest --method get --url "https://management.azure.com${vnet_id}/usages?api-version=2024-05-01" --query value -o json 2>/dev/null || echo '[]')
+      free=$(jq -r --arg id "${aks_subnet_id}" '.[] | select((.id | ascii_downcase) == ($id | ascii_downcase)) | (.limit // empty) - (.currentValue // empty)' <<<"${usage_json}" 2>/dev/null || true)
+      if [[ -z "${free}" ]]; then
+        check_warn "couldn't read how many addresses are free in ${aks_subnet_id##*/}; the cluster needs up to ${needed}."
+      elif [[ ${free} -ge ${needed} ]]; then
+        check_ok "${aks_subnet_id##*/} has ${free} free addresses, enough for up to ${max_nodes} nodes"
+      elif [[ "$(cfg_get network.plugin_mode)" == "overlay" ]]; then
+        check_fail "${aks_subnet_id##*/} has ${free} free addresses, but up to ${max_nodes} nodes (the autoscalers' maximum plus upgrade surge) need one each. Use a bigger subnet or lower the node pool maximums."
+      else
+        check_fail "${aks_subnet_id##*/} has ${free} free addresses, but up to ${max_nodes} nodes (the autoscalers' maximum plus upgrade surge) need ${needed} -- 31 each with classic Azure CNI. Use a bigger subnet, lower the node pool maximums, or set network.plugin_mode = \"overlay\" (one address per node)."
+      fi
+    else
+      check_warn "couldn't tell whether the cluster exists yet ($(head -1 <<<"${aks_err}")), so the free addresses in ${aks_subnet_id##*/} weren't checked."
+    fi
+
+    # AKS leaves a subnet's network security group alone.
+    nsg=$(jq -r '.networkSecurityGroup.id // empty' <<<"${aks_json}")
+    if [[ -n "${nsg}" ]]; then
+      check_warn "${aks_subnet_id##*/} has network security group ${nsg##*/}, which AKS doesn't change. It has to let your users reach the ingress load balancer on TCP 80 and 443 (its IP is known after the deploy), and keep traffic within the VNet allowed."
+    fi
+
+    # The default outbound type sends the cluster's traffic out through its
+    # load balancer; a default route to a firewall sends it, and the
+    # replies to the ingress load balancer, somewhere else.
+    route_table=$(jq -r '.routeTable.id // empty' <<<"${aks_json}")
+    if [[ -n "${route_table}" ]]; then
+      default_hop=$(az network route-table show --ids "${route_table}" --query "routes[?addressPrefix=='0.0.0.0/0'] | [0].nextHopType" -o tsv 2>/dev/null || true)
+      if [[ -n "${default_hop}" && "${default_hop}" != "Internet" ]]; then
+        check_warn "${aks_subnet_id##*/}'s route table ${route_table##*/} sends 0.0.0.0/0 to ${default_hop}. The cluster sends its outbound traffic, and its replies to ingress traffic, out through its own load balancer, so a firewall in that path breaks both. Egress through a firewall isn't supported yet; the AKS subnet needs no default route or one to Internet."
+      fi
+    fi
+  fi
+
+  if [[ -z "${pg_json}" ]]; then
+    check_fail "${vnet_name} has no subnet ${pg_subnet_id##*/} -- check network.postgres_subnet_id."
+  else
+    if azure_reserved_subnet "${pg_subnet_id##*/}"; then
+      check_fail "${pg_subnet_id##*/} is a name Azure keeps for its own gateways and appliances; PostgreSQL can't go in it."
+    fi
+    delegations=$(jq -r '[.delegations[]?.serviceName] | join(", ")' <<<"${pg_json}")
+    if [[ "${delegations}" == "Microsoft.DBforPostgreSQL/flexibleServers" ]]; then
+      check_ok "${pg_subnet_id##*/} is delegated to PostgreSQL"
+    elif [[ -z "${delegations}" ]]; then
+      check_fail "${pg_subnet_id##*/} isn't delegated. PostgreSQL needs a subnet delegated to it, which then can't hold anything else: az network vnet subnet update --ids ${pg_subnet_id} --delegations Microsoft.DBforPostgreSQL/flexibleServers"
+    else
+      check_fail "${pg_subnet_id##*/} is delegated to ${delegations}. PostgreSQL needs its own subnet, delegated to Microsoft.DBforPostgreSQL/flexibleServers."
+    fi
+    prefix=$(jq -r '.addressPrefix // .addressPrefixes[0] // ""' <<<"${pg_json}")
+    if [[ "${prefix}" =~ /([0-9]+)$ && ${BASH_REMATCH[1]} -gt 28 ]]; then
+      check_fail "${pg_subnet_id##*/} is a /${BASH_REMATCH[1]}; the smallest subnet PostgreSQL takes is a /28."
+    fi
+  fi
+
+  if [[ "$(azure_name_key "${vnet_rg}")" != "$(azure_name_key "${rg}")" ]]; then
+    echo "  self-deploy.sh lets the deployer read and join ${vnet_name}, and give AKS Network Contributor on ${aks_subnet_id##*/} -- your account needs Owner or User Access Administrator on ${vnet_name}."
+  fi
+  rm -rf "${tmp:?}"
 }
 
 # Key Vault: the vault itself (control plane -- subscription Owner can read
@@ -183,8 +372,14 @@ check_key_vault_certificate() {
 
 if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get subscription_id)" >/dev/null 2>&1; then
   check_names
+  if [[ -n "$(cfg_get network.vnet_id)" ]]; then
+    check_network
+  fi
 else
   check_warn "az isn't logged in to subscription $(cfg_get subscription_id) -- skipping the checks that need Azure."
+fi
+if [[ -z "$(cfg_get network.vnet_id)" ]]; then
+  check_ranges "the VNet created from vnet_cidr" "$(cfg_get vnet_cidr)"
 fi
 
 case "${TLS_SOURCE}" in

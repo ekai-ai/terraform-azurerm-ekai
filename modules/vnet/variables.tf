@@ -43,3 +43,13 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "existing" {
+  description = "The client's own VNet and the two subnets to use (the root variable network). Null: create the VNet from the CIDRs above."
+  type = object({
+    vnet_id            = string
+    aks_subnet_id      = string
+    postgres_subnet_id = string
+  })
+  default = null
+}

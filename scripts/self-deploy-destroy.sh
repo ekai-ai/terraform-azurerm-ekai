@@ -28,6 +28,9 @@
 #      doesn't have AWS's ALB-specific finalizer/webhook bugs — this repo's
 #      ingress/autoscaling architecture is structurally like GCP's, not
 #      AWS's, so no ALB-style cleanup helpers are needed here either).
+#      Then it removes what self-deploy.sh granted the deployer outside the
+#      resource group: on your Key Vault certificate (tls.source =
+#      "key_vault") and on your own VNet (network.vnet_id), which stays.
 #   3. optional: delete the resource group entirely (cascades to the tfstate
 #      storage account + container, and anything else left behind)
 #   4. optional: delete the deployer Service Principal
@@ -58,6 +61,8 @@ done
 
 # shellcheck source=lib/config.sh
 source "${SCRIPT_DIR}/lib/config.sh"
+# shellcheck source=lib/azure.sh
+source "${SCRIPT_DIR}/lib/azure.sh"
 
 SETTINGS_RC=0
 cfg_file_for "${ENV}" >/dev/null || SETTINGS_RC=$?
@@ -91,8 +96,13 @@ echo "════════════════════════�
 echo " Ekai Azure self-deploy DESTROY — environment: ${ENV} (resource group: ${RESOURCE_GROUP_NAME})"
 echo "════════════════════════════════════════════════════════════════"
 echo
-echo "This will permanently destroy the VNet, AKS cluster, PostgreSQL server,"
-echo "Key Vault, ArgoCD, and DNS zone for '${ENV}'. This cannot be undone."
+if [[ -n "$(cfg_get network.vnet_id)" ]]; then
+  echo "This will permanently destroy the AKS cluster, PostgreSQL server, Key Vault,"
+  echo "ArgoCD, and DNS zone for '${ENV}' (your own VNet stays). This cannot be undone."
+else
+  echo "This will permanently destroy the VNet, AKS cluster, PostgreSQL server,"
+  echo "Key Vault, ArgoCD, and DNS zone for '${ENV}'. This cannot be undone."
+fi
 echo
 read -rp "Type the environment name (${ENV}) to confirm: " CONFIRM_ENV </dev/tty
 if [[ "${CONFIRM_ENV}" != "${ENV}" ]]; then
@@ -188,27 +198,56 @@ fi
 echo
 echo "✓ Terraform infrastructure destroyed for env=${ENV}."
 
+# What self-deploy.sh granted the deployer SP outside this env's resource
+# group goes too, now that Terraform no longer needs it. Plain az calls, so
+# they run as your own login, like the cleanup steps below.
+# Exact name: --display-name alone matches by prefix.
+SP_OBJECT_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].id" -o tsv 2>/dev/null || echo "")
+
 # tls.source = "key_vault": the destroy above removed ESO's access to the
-# client's certificate. Remove what self-deploy.sh granted the deployer SP on
-# it too -- a plain az call, so it runs as your own login, like the cleanup
-# steps below.
-if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
+# client's certificate; this removes the SP's right to grant it.
+if [[ "${TLS_SOURCE}" == "key_vault" && -n "${SP_OBJECT_ID}" ]]; then
   TLS_KV_SCOPE="$(cfg_get tls.key_vault_id)/secrets/$(cfg_get tls.key_vault_certificate_name)"
-  SP_OBJECT_ID=$(az ad sp list --display-name "${SP_NAME}" --query "[?displayName=='${SP_NAME}'] | [0].id" -o tsv 2>/dev/null || echo "")
-  if [[ -n "${SP_OBJECT_ID}" ]]; then
-    echo
-    if az role assignment delete --assignee "${SP_OBJECT_ID}" --role "Role Based Access Control Administrator" --scope "${TLS_KV_SCOPE}" >/dev/null 2>&1; then
-      echo "✓ Removed ${SP_NAME}'s access on your Key Vault certificate."
-    else
-      echo "⚠ Couldn't remove ${SP_NAME}'s access on your Key Vault certificate. As an admin of that vault, run:"
-      echo "    az role assignment delete --assignee ${SP_OBJECT_ID} --role \"Role Based Access Control Administrator\" --scope \"${TLS_KV_SCOPE}\""
-    fi
+  echo
+  if remove_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${TLS_KV_SCOPE}"; then
+    echo "✓ Removed ${SP_NAME}'s access on your Key Vault certificate."
+  else
+    echo "⚠ Couldn't remove ${SP_NAME}'s access on your Key Vault certificate. As an admin of that vault, run:"
+    echo "    az role assignment delete --assignee ${SP_OBJECT_ID} --role \"Role Based Access Control Administrator\" --scope \"${TLS_KV_SCOPE}\""
+  fi
+fi
+
+# network.vnet_id in another resource group: the destroy above removed AKS's
+# Network Contributor on the subnet and the database's link to the VNet;
+# this removes the SP's access there and the custom role self-deploy.sh made
+# for it. The VNet itself is yours and stays.
+VNET_ID=$(cfg_get network.vnet_id)
+VNET_RG=$(cut -d/ -f5 <<<"${VNET_ID}")
+if [[ -n "${VNET_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "${VNET_RG}")" != "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
+  AKS_SUBNET_ID=$(cfg_get network.aks_subnet_id)
+  NETWORK_ROLE_NAME=$(network_join_role_name "${ENV}")
+  NETWORK_ROLE_SCOPE="/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}"
+  echo
+  # A custom role can only be deleted once nothing is assigned it.
+  if remove_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${AKS_SUBNET_ID}" \
+    && remove_role "${SP_OBJECT_ID}" "${NETWORK_ROLE_NAME}" "${VNET_ID}" \
+    && az role definition delete --name "${NETWORK_ROLE_NAME}" --scope "${NETWORK_ROLE_SCOPE}" >/dev/null 2>&1; then
+    echo "✓ Removed ${SP_NAME}'s access to your VNet ${VNET_ID##*/}, and the '${NETWORK_ROLE_NAME}' role."
+  else
+    echo "⚠ Couldn't remove ${SP_NAME}'s access to your VNet ${VNET_ID##*/}. As an admin of ${VNET_RG}, run:"
+    echo "    az role assignment delete --assignee ${SP_OBJECT_ID} --role \"Role Based Access Control Administrator\" --scope \"${AKS_SUBNET_ID}\""
+    echo "    az role assignment delete --assignee ${SP_OBJECT_ID} --role \"${NETWORK_ROLE_NAME}\" --scope \"${VNET_ID}\""
+    echo "    az role definition delete --name \"${NETWORK_ROLE_NAME}\" --scope \"${NETWORK_ROLE_SCOPE}\""
   fi
 fi
 
 # ── Optional: resource group (cascades to the tfstate storage account) ───────
 echo
-read -rp "Also delete the resource group ${RESOURCE_GROUP_NAME} (tfstate storage account included)? [y/N] " CLEAN_RG </dev/tty
+RG_EXTRA=""
+if [[ -n "${VNET_ID}" && "$(azure_name_key "${VNET_RG}")" == "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
+  RG_EXTRA=", and your VNet ${VNET_ID##*/} in it"
+fi
+read -rp "Also delete the resource group ${RESOURCE_GROUP_NAME} (tfstate storage account included${RG_EXTRA})? [y/N] " CLEAN_RG </dev/tty
 if [[ "${CLEAN_RG}" =~ ^[Yy]$ ]]; then
   echo "==> Deleting ${RESOURCE_GROUP_NAME}..."
   az group delete --name "${RESOURCE_GROUP_NAME}" --yes --no-wait

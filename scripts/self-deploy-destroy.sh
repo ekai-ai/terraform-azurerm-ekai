@@ -32,7 +32,10 @@
 #      resource group: on your Key Vault certificate (tls.source =
 #      "key_vault") and on your own VNet (network.vnet_id), which stays.
 #   3. optional: delete the resource group entirely (cascades to the tfstate
-#      storage account + container, and anything else left behind)
+#      storage account + container, and anything else left behind) -- offered
+#      only for a group self-deploy.sh created (tagged ekai-managed=<env>) or
+#      one with nothing but the state storage account left in it; in any
+#      other group, just the state storage account
 #   4. optional: delete the deployer Service Principal
 #
 # Each destructive stage has its own confirmation — say no to any of them and
@@ -241,13 +244,84 @@ if [[ -n "${VNET_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "${VNET_RG}")
   fi
 fi
 
-# ── Optional: resource group (cascades to the tfstate storage account) ───────
-echo
-RG_EXTRA=""
-if [[ -n "${VNET_ID}" && "$(azure_name_key "${VNET_RG}")" == "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
-  RG_EXTRA=", and your VNet ${VNET_ID##*/} in it"
+# Anything else of the same kinds still assigned to the SP comes from an
+# earlier run's settings (another certificate, another VNet).
+if [[ -n "${SP_OBJECT_ID}" ]]; then
+  if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV}")" "$(if cfg_bool shared_resource_group; then echo "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}"; fi)" ""; then
+    echo "⚠ Couldn't check ${SP_NAME} for grants left from earlier runs."
+  fi
 fi
-read -rp "Also delete the resource group ${RESOURCE_GROUP_NAME} (tfstate storage account included${RG_EXTRA})? [y/N] " CLEAN_RG </dev/tty
+
+# shared_resource_group: the custom role self-deploy.sh gave the SP on the
+# group instead of Owner, and its role-assignment rights there. Removed now,
+# before the SP might be: a deleted SP's assignments would keep the role from
+# being deleted. (A role definition also outlives the group it was made for.)
+DEPLOYER_ROLE_NAME=$(deployer_role_name "${ENV}")
+RG_ID="/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}"
+if [[ -n "${SP_OBJECT_ID}" && -n "$(az role definition list --name "${DEPLOYER_ROLE_NAME}" --scope "${RG_ID}" --query '[0].name' -o tsv 2>/dev/null)" ]]; then
+  echo
+  if remove_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${RG_ID}" \
+    && remove_role "${SP_OBJECT_ID}" "${DEPLOYER_ROLE_NAME}" "${RG_ID}" \
+    && az role definition delete --name "${DEPLOYER_ROLE_NAME}" --scope "${RG_ID}" >/dev/null 2>&1; then
+    echo "✓ Removed ${SP_NAME}'s role on ${RESOURCE_GROUP_NAME}, and the '${DEPLOYER_ROLE_NAME}' role."
+  else
+    echo "⚠ Couldn't remove ${SP_NAME}'s role on ${RESOURCE_GROUP_NAME}. As an admin of that group, run:"
+    echo "    az role assignment delete --assignee ${SP_OBJECT_ID} --role \"Role Based Access Control Administrator\" --scope \"${RG_ID}\""
+    echo "    az role assignment delete --assignee ${SP_OBJECT_ID} --role \"${DEPLOYER_ROLE_NAME}\" --scope \"${RG_ID}\""
+    echo "    az role definition delete --name \"${DEPLOYER_ROLE_NAME}\" --scope \"${RG_ID}\""
+  fi
+fi
+
+# ── Optional: resource group (cascades to the tfstate storage account) ───────
+# The whole group is only ever offered when nothing of anyone else's depends
+# on it: never with shared_resource_group = true, never while another Ekai
+# env's Terraform state is in it. A group self-deploy.sh created for this env
+# (tagged ekai-managed=<env_name>) is offered with whatever is still in it
+# listed; any other group only once nothing but this env's state storage
+# account is left. Otherwise only that storage account goes.
+STATE_STORAGE_ACCOUNT="ekaiterraform$(cfg_get env_name)"
+CLEAN_RG=""
+RG_ASKED=false
+OFFER_STATE_ONLY=false
+echo
+if [[ "$(az group exists --name "${RESOURCE_GROUP_NAME}" -o tsv 2>/dev/null || true)" != "true" ]]; then
+  echo "Resource group ${RESOURCE_GROUP_NAME} is already gone."
+elif ! LEFT_OVER=$(az resource list --resource-group "${RESOURCE_GROUP_NAME}" --query "[?name!='${STATE_STORAGE_ACCOUNT}'].{name: name, type: type}" -o json 2>/dev/null); then
+  echo "⚠ Couldn't list what's left in ${RESOURCE_GROUP_NAME}, so it's left as it is."
+else
+  LEFT_NAMES=$(jq -r '[.[].name] | if length > 8 then (.[:8] + ["and \(length - 8) more"]) else . end | join(", ")' <<<"${LEFT_OVER}")
+  OTHER_ENVS=$(jq -r '[.[] | select(.type == "Microsoft.Storage/storageAccounts" and (.name | startswith("ekaiterraform"))) | .name] | join(", ")' <<<"${LEFT_OVER}")
+  RG_TAG=$(az group show --name "${RESOURCE_GROUP_NAME}" --query "tags.\"${EKAI_MANAGED_TAG}\"" -o tsv 2>/dev/null || true)
+  if cfg_bool shared_resource_group; then
+    echo "${RESOURCE_GROUP_NAME} is shared with other resources (shared_resource_group = true), so it stays."
+    OFFER_STATE_ONLY=true
+  elif [[ -n "${OTHER_ENVS}" ]]; then
+    echo "${RESOURCE_GROUP_NAME} still holds another Ekai env's Terraform state (${OTHER_ENVS}), so it stays."
+    OFFER_STATE_ONLY=true
+  elif [[ "${RG_TAG}" == "$(cfg_get env_name)" ]]; then
+    RG_LEFT=""
+    if [[ -n "${LEFT_NAMES}" ]]; then
+      RG_LEFT=", and what is still in it: ${LEFT_NAMES}"
+    fi
+    RG_ASKED=true
+    read -rp "Also delete the resource group ${RESOURCE_GROUP_NAME} (tfstate storage account included${RG_LEFT})? [y/N] " CLEAN_RG </dev/tty
+  elif [[ -z "${LEFT_NAMES}" ]]; then
+    RG_ASKED=true
+    read -rp "Also delete the resource group ${RESOURCE_GROUP_NAME}? It isn't tagged as created by self-deploy.sh for this env, but nothing except the tfstate storage account is left in it. [y/N] " CLEAN_RG </dev/tty
+  else
+    echo "${RESOURCE_GROUP_NAME} wasn't created for this env and still holds other resources (${LEFT_NAMES}), so it stays."
+    OFFER_STATE_ONLY=true
+  fi
+fi
+if [[ "${OFFER_STATE_ONLY}" == "true" ]]; then
+  read -rp "Delete just the tfstate storage account ${STATE_STORAGE_ACCOUNT}? [y/N] " CLEAN_SA </dev/tty
+  if [[ "${CLEAN_SA}" =~ ^[Yy]$ ]]; then
+    az storage account delete --name "${STATE_STORAGE_ACCOUNT}" --resource-group "${RESOURCE_GROUP_NAME}" --yes
+    echo "  ✓ Deleted ${STATE_STORAGE_ACCOUNT}."
+  else
+    echo "Skipped — the env name (${ENV}) is not reusable until it's deleted."
+  fi
+fi
 if [[ "${CLEAN_RG}" =~ ^[Yy]$ ]]; then
   echo "==> Deleting ${RESOURCE_GROUP_NAME}..."
   az group delete --name "${RESOURCE_GROUP_NAME}" --yes --no-wait
@@ -295,7 +369,7 @@ if [[ "${CLEAN_RG}" =~ ^[Yy]$ ]]; then
     echo "    may have already lost visibility into this RG per above)."
     echo "    Wait for it to finish before re-running self-deploy.sh with this env name."
   fi
-else
+elif [[ "${RG_ASKED}" == "true" ]]; then
   echo "Skipped — the env name (${ENV}) is not reusable until this is run, since the state storage account still exists."
 fi
 

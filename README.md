@@ -84,7 +84,7 @@ deploy:
 | `subscription_id` | Azure subscription everything is created in |
 | `region` | Azure region everything is created in — confirm it supports the availability zones you intend to use (see Troubleshooting) |
 | `env_name` | Unique name embedded in every resource this creates — must be unique per deployment |
-| `resource_group_name` | Resource group everything lives in — created by `scripts/init-state-backend.sh`, not by this script directly |
+| `resource_group_name` | Resource group everything lives in — created for you if it doesn't exist; see [Resource group](#resource-group) for using one you already have |
 | `dns_zone` | Domain this deploys under (`portal.<dns_zone>`, `argocd.<dns_zone>`, ...) |
 | `acme_email` | Email for Let's Encrypt certificate notifications — cert-manager's ACME account registration fails without a real one. Not needed with your own certificate |
 | `tls` | Where the TLS certificate comes from — Let's Encrypt unless you set it, see below |
@@ -195,6 +195,29 @@ behind a VPN), and `self-deploy-destroy.sh` leaves your VNet in place.
 The network settings are for a new install: changing them on an existing
 one means a new cluster, which `self-deploy.sh` refuses to do.
 
+### Resource group
+
+If `resource_group_name` doesn't exist, `self-deploy.sh` creates it and tags
+it `ekai-managed=<env_name>`. An existing group that's empty is used as it is.
+
+An existing group that already holds other resources is refused, unless you
+set `shared_resource_group = true`. The deployer then doesn't get Owner on
+the group; it gets a role that covers only the resource types Ekai creates
+(AKS, PostgreSQL, Key Vault, the container registry, managed identities,
+VNets, route tables, DNS zones, Log Analytics), plus the right to assign the
+handful of roles Terraform assigns. Azure can't narrow that to the resources
+Ekai created, though: the deployer could still change other resources of
+those types in the group, and `preflight.sh` lists any it finds. So a group
+of its own is the safer choice. See
+[PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md)
+for the exact role.
+
+`self-deploy-destroy.sh` never deletes a shared group, or one that still
+holds another environment's Terraform state. It offers to delete the whole
+group when `self-deploy.sh` created it for this environment, listing
+anything still in it, or when nothing but the Terraform state storage account
+is left in it. Otherwise only the state storage account is deleted.
+
 Full reference (every variable, every default): [ARCHITECTURE.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/ARCHITECTURE.md),
 `variables.tf` and `cicd/variables.tf`.
 
@@ -267,7 +290,9 @@ Non-self-service installs need nothing: every apply rewrites those keys.
 
 Destroys everything this created, with confirmation prompts at each
 destructive stage. Safe to re-run if it fails partway (it retries once
-automatically on the first failure).
+automatically on the first failure). Your own VNet, Key Vault and a
+resource group you shared stay; see [Resource group](#resource-group) for
+when the group itself is deleted.
 
 **Lost `env/<name>.tfvars`?** `self-deploy-destroy.sh` notices it's missing,
 asks for the Azure region it was deployed into, and rebuilds it (and its

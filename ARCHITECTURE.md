@@ -241,7 +241,7 @@ they decide what the deployer SP may do in it (`resource_group_mode` in
   `preflight.sh` stops unless
   `shared_resource_group = true`. With it set, the SP gets the "Ekai deployer"
   custom role (the resource types Terraform creates) and Role Based Access
-  Control Administrator limited to the five roles Terraform assigns, instead
+  Control Administrator limited to the six roles Terraform assigns, instead
   of Owner.
 
 `self-deploy-destroy.sh` never offers to delete a shared group, or one still
@@ -359,6 +359,7 @@ files identically.
 | `log_analytics_workspace_name` | `null` → `"ekaiaksworkspace-<env_name>"` | Log Analytics workspace name for AKS's `oms_agent` |
 | `create_acr` | `true` | `true` → create an ACR + grant AcrPull to the AKS kubelet; `false` → use `existing_acr_name` |
 | `existing_acr_name` | `null` | Required when `create_acr = false` |
+| `ecr_mirror` | `{ enabled = true, source = "public.ecr.aws/s7m9t1b0", schedule = "0 */4 * * *", image_tags = ["latest"] }` | `enabled = true` → a CronJob (`modules/ecr_mirror`) copies `source` into `<acr>/ekai-<env_name>-mirror/` with `az acr import` on `schedule`: each tag in `image_tags` of every app image, and every `ekai-saas` chart version the ACR does not have yet. The first apply waits for one copy. The pods, ArgoCD (the chart) and Image Updater then use the ACR, ArgoCD and Image Updater with a read-only ACR token. With `create_acr = false` the AKS kubelet also gets AcrPull on the existing ACR. `image_tags` must include `latest`, which Image Updater watches. `cicd` then refuses an `image_tag` outside `image_tags`, and an `existing_image_registry_base_url` or `helm_chart_repo_url` other than `source` |
 
 ### PostgreSQL Flexible Server
 
@@ -394,9 +395,9 @@ files identically.
 | Variable | Default | What it controls |
 |---|---|---|
 | `shared_service_account_name` | `"ekai-app-sa"` | ServiceAccount every service runs as — must match the `ekai-saas` chart's `serviceAccountName` |
-| `existing_image_registry_base_url` | `null` → `"public.ecr.aws/s7m9t1b0"` | Where container images are pulled from — also the chart's `imageRegistry`. Only with `cicd_provider = "none"` |
+| `existing_image_registry_base_url` | `null` → `"public.ecr.aws/s7m9t1b0"` | Where container images are pulled from — also the chart's `imageRegistry`. Only with `cicd_provider = "none"`. With `ecr_mirror.enabled`, must be unset or the mirror's `source` |
 | `image_tag` | `"latest"` | Image tag deployed — passed through as the chart's `imageTag` |
-| `helm_chart_repo_url` | `null` → `"public.ecr.aws/s7m9t1b0/ekai-helm"` | OCI registry the `ekai-saas` chart is published to — bare host+path, no `oci://` prefix. Only with `cicd_provider = "none"` |
+| `helm_chart_repo_url` | `null` → `"public.ecr.aws/s7m9t1b0/ekai-helm"` | OCI registry the `ekai-saas` chart is published to — bare host+path, no `oci://` prefix. Only with `cicd_provider = "none"`. With `ecr_mirror.enabled`, must be unset or `<source>/ekai-helm` |
 | `helm_chart_version` | `"*"` | Chart version — `"*"` auto-tracks latest via ArgoCD, no apply needed per release |
 | `ingress_class_name` | `"nginx"` | Ingress controller class |
 

@@ -59,9 +59,22 @@ variable "manifests_path" {
 }
 
 variable "helm_repo_url" {
-  description = "OCI registry Ekai publishes the ekai-saas chart to (source_type = \"helm\" only), e.g. \"public.ecr.aws/s7m9t1b0/ekai-helm\" — bare host+path, no \"oci://\" prefix and no chart name suffix (that's helm_chart_name). Expected public — no client credentials needed."
+  description = "OCI registry Ekai publishes the ekai-saas chart to (source_type = \"helm\" only), e.g. \"public.ecr.aws/s7m9t1b0/ekai-helm\" — bare host+path, no \"oci://\" prefix and no chart name suffix (that's helm_chart_name). Public unless helm_repo_username is set."
   type        = string
   default     = ""
+}
+
+variable "helm_repo_username" {
+  description = "Username for helm_repo_url (source_type = \"helm\" only). null when that registry allows anonymous pulls."
+  type        = string
+  default     = null
+}
+
+variable "helm_repo_password" {
+  description = "Password for helm_repo_username."
+  type        = string
+  default     = null
+  sensitive   = true
 }
 
 variable "helm_chart_name" {
@@ -80,6 +93,25 @@ variable "helm_values" {
   description = "Raw YAML values passed to the chart (source_type = \"helm\" only)."
   type        = string
   default     = ""
+}
+
+variable "image_updater_registry" {
+  description = "Registry base URL Image Updater watches for new app image digests (source_type = \"helm\" only). Image Updater also writes it into each <service>.image.repository, so it must be the registry the chart pulls from. null means Ekai's public registry."
+  type        = string
+  default     = null
+}
+
+variable "image_updater_pull_username" {
+  description = "Username for image_updater_registry. null when that registry allows anonymous pulls."
+  type        = string
+  default     = null
+}
+
+variable "image_updater_pull_password" {
+  description = "Password for image_updater_pull_username."
+  type        = string
+  default     = null
+  sensitive   = true
 }
 
 variable "namespace" {

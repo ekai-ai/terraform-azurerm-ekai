@@ -115,6 +115,15 @@ geo_redundant_backup_enabled        = true # cross-region backup copy -- also ro
 create_acr = true
 # existing_acr_name = "ekaiclientacr"   # required when create_acr = false
 
+# Copy Ekai's public ECR registry into the ACR (on by default). A job in the
+# cluster copies the ekai-saas chart and the app images into the ACR every
+# 4 hours, and the cluster pulls both from the ACR instead of
+# public.ecr.aws. If you set enabled = false, the cluster pulls directly
+# from public.ecr.aws.
+# ecr_mirror = {
+#   enabled = false
+# }
+
 # ─── bootstrap submodule (DNS zone) ────────────────────────────────────────────
 # manage_dns_zone = true  → Terraform creates the Azure DNS zone below.
 # A real client with their own domain already in Azure DNS would instead set

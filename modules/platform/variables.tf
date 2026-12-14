@@ -275,3 +275,27 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "ecr_mirror" {
+  description = "Copy of a public ECR registry in the ACR. See the root module's ecr_mirror."
+  type = object({
+    enabled    = bool
+    source     = string
+    schedule   = string
+    image_tags = list(string)
+  })
+}
+
+variable "ecr_mirror_job" {
+  description = "modules/cluster's ecr_mirror_job output (null when ecr_mirror is off)."
+  type = object({
+    acr_name           = string
+    prefix             = string
+    client_id          = string
+    namespace          = string
+    service_account    = string
+    image_repositories = list(string)
+    chart_repositories = list(string)
+  })
+  default = null
+}

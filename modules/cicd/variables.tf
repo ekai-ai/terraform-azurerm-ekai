@@ -197,7 +197,7 @@ variable "existing_image_registry_base_url" {
 }
 
 variable "helm_chart_repo_url" {
-  description = "OCI registry Ekai publishes the ekai-saas chart to (cicd_provider = \"none\" only), e.g. \"public.ecr.aws/s7m9t1b0/ekai-helm\" — bare host+path, no \"oci://\" prefix and no chart name suffix. Expected public — no client credentials needed."
+  description = "OCI registry Ekai publishes the ekai-saas chart to (cicd_provider = \"none\" only), e.g. \"public.ecr.aws/s7m9t1b0/ekai-helm\" — bare host+path, no \"oci://\" prefix and no chart name suffix. Public unless helm_chart_repo_username is set."
   type        = string
   default     = ""
 }
@@ -218,6 +218,38 @@ variable "ingress_class_name" {
   description = "IngressClass of the app's ingress."
   type        = string
   default     = "nginx"
+}
+
+variable "helm_chart_repo_username" {
+  description = "Username ArgoCD signs in to helm_chart_repo_url with (cicd_provider = \"none\" only). null when that registry is public. Set from the combined apply's ECR mirror."
+  type        = string
+  default     = null
+}
+
+variable "helm_chart_repo_password" {
+  description = "Password for helm_chart_repo_username."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "image_updater_registry" {
+  description = "Registry base URL ArgoCD Image Updater watches for new app image digests (cicd_provider = \"none\" only). null keeps Ekai's public registry. Set from the combined apply's ECR mirror."
+  type        = string
+  default     = null
+}
+
+variable "image_updater_pull_username" {
+  description = "Username Image Updater signs in to image_updater_registry with. null when that registry is public."
+  type        = string
+  default     = null
+}
+
+variable "image_updater_pull_password" {
+  description = "Password for image_updater_pull_username."
+  type        = string
+  default     = null
+  sensitive   = true
 }
 
 variable "shared_service_account_name" {

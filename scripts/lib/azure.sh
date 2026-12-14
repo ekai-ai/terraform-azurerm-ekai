@@ -130,6 +130,8 @@ KEY_VAULT_SECRETS_OFFICER_ROLE_ID="b86a8fe4-44ce-4948-aee5-eccb2c155cd7"
 NETWORK_CONTRIBUTOR_ROLE_ID="4d97b98b-1d4f-4787-a291-c67834d212e7"
 DNS_ZONE_CONTRIBUTOR_ROLE_ID="befefa01-2a29-4197-83a8-272ff33ce314"
 ACR_PULL_ROLE_ID="7f951dda-4ed3-4680-a7ca-43fe172d538d"
+# Container Registry Data Importer and Data Reader (the ecr_mirror copy job).
+ACR_IMPORTER_ROLE_ID="577a9874-89fd-4f24-9dbd-b5034d0ad23a"
 
 # custom_role_json <name> <assignable scope> <description> <actions JSON array>
 custom_role_json() {
@@ -237,4 +239,5 @@ DEPLOYER_ASSIGNABLE_ROLE_IDS=(
   "${NETWORK_CONTRIBUTOR_ROLE_ID}"
   "${DNS_ZONE_CONTRIBUTOR_ROLE_ID}"
   "${ACR_PULL_ROLE_ID}"
+  "${ACR_IMPORTER_ROLE_ID}"
 )

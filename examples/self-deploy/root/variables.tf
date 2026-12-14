@@ -444,6 +444,50 @@ variable "existing_acr_name" {
   default     = null
 }
 
+variable "ecr_mirror" {
+  description = <<-EOT
+    Copy Ekai's public ECR registry (source) into the ACR, under
+    ekai-<env_name>-mirror/. On by default. When enabled, a CronJob in the
+    cluster copies it on schedule (a cron expression, in UTC) with
+    `az acr import`: the app images at each tag in image_tags, and every
+    ekai-saas chart version. The pods, ArgoCD (the chart) and ArgoCD Image
+    Updater then pull from the ACR instead of public.ecr.aws. image_tags
+    must include "latest", and cicd's image_tag must be one of them. The first
+    apply waits for one copy to finish. source must be a public ECR
+    registry alias (public.ecr.aws/<alias>), read without credentials.
+  EOT
+  type = object({
+    enabled    = optional(bool, true)
+    source     = optional(string, "public.ecr.aws/s7m9t1b0")
+    schedule   = optional(string, "0 */4 * * *")
+    image_tags = optional(list(string), ["latest"])
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = can(regex("^public\\.ecr\\.aws/[a-z0-9][a-z0-9._-]*$", var.ecr_mirror.source))
+    error_message = "ecr_mirror.source must be a public ECR registry alias such as \"public.ecr.aws/s7m9t1b0\": no scheme, no repository path, no trailing slash."
+  }
+
+  validation {
+    condition     = length(split(" ", trimspace(var.ecr_mirror.schedule))) == 5
+    error_message = "ecr_mirror.schedule must be a cron expression with 5 fields, such as \"0 */4 * * *\"."
+  }
+
+  validation {
+    condition     = length(var.ecr_mirror.image_tags) > 0 && alltrue([for t in var.ecr_mirror.image_tags : can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", t))])
+    error_message = "ecr_mirror.image_tags must list at least one image tag, such as \"latest\"."
+  }
+
+  # ArgoCD Image Updater watches the latest tag of every app image
+  # (modules/microservices_CD), so the mirror must copy it.
+  validation {
+    condition     = contains(var.ecr_mirror.image_tags, "latest")
+    error_message = "ecr_mirror.image_tags must include \"latest\": ArgoCD Image Updater watches that tag in the mirror."
+  }
+}
+
 # --- platform (nginx-ingress, cert-manager, ESO, ArgoCD, Redis, Neo4j) ---
 
 variable "argocd_namespace" {

@@ -25,8 +25,18 @@ module "cicd" {
   aws_ecr_access_key_id     = var.aws_ecr_access_key_id
   aws_ecr_secret_access_key = var.aws_ecr_secret_access_key
 
-  existing_image_registry_base_url = coalesce(var.existing_image_registry_base_url, "public.ecr.aws/s7m9t1b0")
-  helm_chart_repo_url              = coalesce(var.helm_chart_repo_url, "public.ecr.aws/s7m9t1b0/ekai-helm")
+  # With the ECR mirror on, the images, Image Updater and the chart all come
+  # from the ACR. existing_image_registry_base_url and helm_chart_repo_url
+  # must then be unset or name the mirror's source (a postcondition in
+  # providers.tf refuses anything else). Image Updater and ArgoCD sign in
+  # with the mirror's read-only ACR token.
+  existing_image_registry_base_url = local.ecr_mirror_base_url != null ? local.ecr_mirror_base_url : coalesce(var.existing_image_registry_base_url, "public.ecr.aws/s7m9t1b0")
+  image_updater_registry           = local.ecr_mirror_base_url
+  image_updater_pull_username      = local.ecr_mirror_pull_username
+  image_updater_pull_password      = local.ecr_mirror_pull_password
+  helm_chart_repo_url              = local.ecr_mirror_base_url != null ? "${local.ecr_mirror_base_url}/ekai-helm" : coalesce(var.helm_chart_repo_url, "public.ecr.aws/s7m9t1b0/ekai-helm")
+  helm_chart_repo_username         = local.ecr_mirror_pull_username
+  helm_chart_repo_password         = local.ecr_mirror_pull_password
   helm_chart_version               = var.helm_chart_version
   image_tag                        = var.image_tag
   ingress_class_name               = var.ingress_class_name

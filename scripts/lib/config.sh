@@ -59,12 +59,16 @@ cfg_load() {
   # the failure only shows up in its errors -- and prints warnings (for
   # settings only the cicd apply uses) to stdout. So the value is picked out
   # by its shape, and an error or no value means the settings are unusable.
-  out=$(cd "${tmp}" && TF_INPUT=0 terraform console -no-color -var-file="${CFG_FILE}" <<<"${CFG_EXPR}" 2>"${tmp}/err") || true
+  # Both streams come back through the pipe, not a file: through snap's
+  # terraform wrapper, stderr redirected to a file arrives empty, and a
+  # failed validation would pass unnoticed.
+  out=$(cd "${tmp}" && TF_INPUT=0 terraform console -no-color -var-file="${CFG_FILE}" <<<"${CFG_EXPR}" 2>&1) || true
   b64=$(grep -E '^"[A-Za-z0-9+/=]+"$' <<<"${out}" | tail -1 | tr -d '"' || true)
-  if [[ -z "${b64}" ]] || grep -q 'Error:' "${tmp}/err"; then
+  if [[ -z "${b64}" ]] || grep -q '^Error:' <<<"${out}"; then
     echo "ERROR: couldn't read the settings in ${CFG_FILE}:" >&2
-    if [[ -s "${tmp}/err" ]]; then
-      cat "${tmp}/err" >&2
+    if grep -q '^Error:' <<<"${out}"; then
+      # The errors only, not the warnings or the value printed after them.
+      awk '/^Error:/ {p = 1} /^Warning:/ || /^"[A-Za-z0-9+\/=]+"$/ {p = 0} p' <<<"${out}" >&2
     else
       echo "  a required setting is missing (subscription_id, region, env_name, resource_group_name and dns_zone have no default)." >&2
     fi

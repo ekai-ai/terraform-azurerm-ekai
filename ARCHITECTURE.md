@@ -133,7 +133,7 @@ scripts/
   lib/checks.sh              # the ✓ / ⚠ / ✗ lines preflight.sh and self-deploy.sh print
   lib/tls.sh                 # certificate checks shared by preflight.sh and self-deploy.sh
   lib/plan.sh                # what a saved plan would destroy that can't be put back; self-deploy.sh stops on it
-  lib/azure.sh               # role grants and Azure name comparison, shared by the scripts
+  lib/azure.sh               # role grants, custom roles, the resource group's mode; shared by the scripts
   lib/net.sh                 # IPv4 range overlap, for preflight.sh's network checks
 tests/              # `terraform test` -- every tls.source and the network settings, with mocked providers
 ```
@@ -214,6 +214,34 @@ Access Control Administrator on the AKS subnet with a condition allowing
 only Network Contributor — the same pattern as the Key Vault certificate.
 See [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md).
 
+## The resource group
+
+Terraform never creates or changes the resource group; the scripts do, and
+they decide what the deployer SP may do in it (`resource_group_mode` in
+`scripts/lib/azure.sh`):
+
+- **new**: `self-deploy.sh` creates it, tagged `ekai-managed=<env_name>`.
+  The tag is the only thing that marks a group as made by these scripts, and
+  for which env. It's never added to a group that already existed.
+- **ours / rerun**: tagged with this env, or holding its state storage
+  account (an install from before the tag).
+- **empty**: someone created it for this env. Used like a new one, untagged.
+- **shared**: it holds other resources, another env's included.
+  `preflight.sh` stops unless
+  `shared_resource_group = true`. With it set, the SP gets the "Ekai deployer"
+  custom role (the resource types Terraform creates) and Role Based Access
+  Control Administrator limited to the five roles Terraform assigns, instead
+  of Owner.
+
+`self-deploy-destroy.sh` never offers to delete a shared group, or one still
+holding another env's state storage account. Otherwise it offers the whole
+group when it's tagged with this env (listing what's left in it), or when
+nothing but the state storage account is left in it.
+
+`shared_resource_group` is declared only in `examples/self-deploy/root`:
+it's a setting for the scripts, which read the settings through that
+config, and Terraform itself never uses it.
+
 ## Why a User-Assigned Managed Identity, not an Entra app registration
 
 ESO's and cert-manager's workload identities (`modules/key_vault`,
@@ -288,7 +316,8 @@ files identically.
 | `subscription_id` | — (required) | Azure subscription ID — same for every submodule |
 | `region` | — (required) | Azure region — must match the resource group's region |
 | `env_name` | — (required) | Environment slug (e.g. `client1`, `qa`, `prod`) — used in resource names and tags |
-| `resource_group_name` | — (required) | Pre-existing resource group, created out-of-band by `scripts/init-state-backend.sh` |
+| `resource_group_name` | — (required) | Resource group, created by the scripts (not Terraform) if it doesn't exist — see [The resource group](#the-resource-group) |
+| `shared_resource_group` | `false` | `examples/self-deploy/root` only, read by the scripts: deploy into a group that holds other resources, with a limited role instead of Owner |
 | `dns_zone` | — (required) | DNS zone for this env, e.g. `client1.ekai.ai` |
 | `manage_dns_zone` | `true` | `true` → the bootstrap submodule creates the DNS zone; `false` to use an existing one |
 | `cicd_provider` | `"none"` | `"none"` (supported) / `"github_actions"` (not functional here) |

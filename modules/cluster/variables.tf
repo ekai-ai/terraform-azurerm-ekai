@@ -44,6 +44,21 @@ variable "pri_sub_3_cidr" {
   default = "10.0.16.0/22"
 }
 
+variable "network" {
+  description = "The client's own VNet and subnets (null vnet_id: create one from the CIDRs above), the network plugin mode and the cluster's internal ranges -- see the root variable of the same name."
+  type = object({
+    vnet_id            = optional(string)
+    aks_subnet_id      = optional(string)
+    postgres_subnet_id = optional(string)
+    plugin_mode        = optional(string, "")
+    pod_cidr           = optional(string, "10.244.0.0/16")
+    service_cidr       = optional(string, "10.1.0.0/16")
+    dns_service_ip     = optional(string, "10.1.0.10")
+  })
+  default  = {}
+  nullable = false
+}
+
 # --- AKS ---
 variable "cluster_name" {
   type = string
@@ -157,8 +172,9 @@ variable "cicd_provider" {
 }
 
 # --- DNS (existing zone, created by the bootstrap submodule — read-only here) ---
-variable "dns_zone" {
-  type = string
+variable "dns_zone_id" {
+  description = "The DNS zone's ID (module.bootstrap): cert-manager's identity gets DNS Zone Contributor on it."
+  type        = string
 }
 
 variable "cert_manager_enabled" {

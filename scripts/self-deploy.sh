@@ -12,10 +12,13 @@
 #   1. Registers the Azure resource providers Terraform needs (under YOUR
 #      already-authenticated `az login` identity — this script needs
 #      subscription-level rights throughout)
-#   2. Creates the resource group everything in this env lives in
+#   2. Creates the resource group everything in this env lives in, tagged
+#      ekai-managed=<env_name> (or uses yours: empty, or shared with other
+#      resources when shared_resource_group = true)
 #   3. Creates a scoped deployer Service Principal (not your own admin
 #      identity) with just the roles Terraform needs -- "Owner" scoped to
-#      that one resource group, plus a client secret for it. Only when
+#      that one resource group (in a shared group, a role limited to the
+#      resource types Ekai creates instead), plus a client secret for it. Only when
 #      purge_vault_on_destroy = true in the target env's tfvars (internal
 #      fast destroy/reapply test loops, never the customer default) does it
 #      also grant a minimal subscription-scoped custom role for purging a
@@ -23,7 +26,9 @@
 #      ESO's workload identity is a plain user-assigned managed identity
 #      (modules/key_vault), not an Entra app registration. With
 #      tls.source = "key_vault" it also lets the deployer SP grant ESO read
-#      access to that one certificate in your vault (see PERMISSIONS.md).
+#      access to that one certificate in your vault, and with your own VNet
+#      in another resource group (network.vnet_id), read and join that VNet
+#      and grant AKS Network Contributor on its subnet (see PERMISSIONS.md).
 #   4. Initializes the Terraform state backend (storage account + container)
 #   5. Optionally runs the actual Terraform deploy — 2 applies (repo root,
 #      then cicd/; down from the original 4 separate layers, but not all the
@@ -82,6 +87,8 @@ shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 source "${SCRIPT_DIR}/lib/config.sh"
 # shellcheck source=lib/plan.sh
 source "${SCRIPT_DIR}/lib/plan.sh"
+# shellcheck source=lib/azure.sh
+source "${SCRIPT_DIR}/lib/azure.sh"
 # Exits with Terraform's own message if a setting is missing or invalid
 # (placeholder subscription ID, dns_zone that isn't a domain, acme_email
 # missing for Let's Encrypt, incomplete tls settings, ...).
@@ -201,13 +208,33 @@ fi
 echo
 
 # ── Step 2 — Resource group ───────────────────────────────────────────────────
+# A group this script creates is tagged ekai-managed=<env_name>: the only
+# kind self-deploy-destroy.sh offers to delete whole, even with something
+# else left in it. An existing group's tags are never touched. preflight.sh has
+# already stopped if the group holds other resources and
+# shared_resource_group isn't set.
 echo "──── Step 2/5: Resource group ───────────────────────────────────────"
-if az group show --name "${RESOURCE_GROUP_NAME}" >/dev/null 2>&1; then
-  echo "==> ${RESOURCE_GROUP_NAME} already exists — reusing."
-else
-  echo "==> Creating resource group ${RESOURCE_GROUP_NAME}..."
-  az group create --name "${RESOURCE_GROUP_NAME}" --location "${REGION}" >/dev/null
+STATE_STORAGE_ACCOUNT="ekaiterraform$(cfg_get env_name)"
+if ! RG_MODE=$(resource_group_mode "${SUBSCRIPTION_ID}" "${RESOURCE_GROUP_NAME}" "$(cfg_get env_name)"); then
+  echo "ERROR: couldn't look at resource group ${RESOURCE_GROUP_NAME} -- check that your account can read it."
+  exit 1
 fi
+case "${RG_MODE}" in
+  new)
+    echo "==> Creating resource group ${RESOURCE_GROUP_NAME}..."
+    az group create --name "${RESOURCE_GROUP_NAME}" --location "${REGION}" --tags "${EKAI_MANAGED_TAG}=$(cfg_get env_name)" >/dev/null
+    ;;
+  shared)
+    if ! cfg_bool shared_resource_group; then
+      echo "ERROR: ${RESOURCE_GROUP_NAME} holds other resources. Use a resource group of its own, or set shared_resource_group = true (see PERMISSIONS.md)."
+      exit 1
+    fi
+    echo "==> ${RESOURCE_GROUP_NAME} already exists and holds other resources (shared_resource_group = true) — reusing."
+    ;;
+  *)
+    echo "==> ${RESOURCE_GROUP_NAME} already exists — reusing."
+    ;;
+esac
 RG_ID=$(az group show --name "${RESOURCE_GROUP_NAME}" --query id -o tsv)
 echo
 
@@ -257,25 +284,65 @@ fi
 # deployer identities even though Azure's RBAC role catalog doesn't offer an
 # equivalently narrow predefined role for "can create role assignments."
 #
+# shared_resource_group = true: the group holds other things too, so instead
+# of Owner the SP gets a custom role limited to the resource types the root
+# apply creates, and Role Based Access Control Administrator limited to the
+# roles Terraform assigns (see lib/azure.sh for both, and why the SP can
+# still change other resources of those types). Owner from an earlier run
+# without the setting is removed, and the other way round.
+#
 # Captured once here, reused below for the Key Vault purge role grant when
 # purge_vault_on_destroy = true.
 SP_OBJECT_ID=$(az ad sp show --id "${APP_ID}" --query id -o tsv)
+DEPLOYER_ROLE_NAME=$(deployer_role_name "${ENV}")
 
-for attempt in $(seq 1 5); do
-  if az role assignment create \
-    --assignee-object-id "${SP_OBJECT_ID}" \
-    --assignee-principal-type ServicePrincipal \
-    --role "Owner" \
-    --scope "${RG_ID}" >/dev/null 2>&1; then
-    break
+if cfg_bool shared_resource_group; then
+  DEPLOYER_ROLE_FILE="${OUT_DIR}/${ENV}-deployer-role.json"
+  custom_role_json "${DEPLOYER_ROLE_NAME}" "${RG_ID}" \
+    "Manage the resource types an Ekai install creates, in one resource group shared with other things." \
+    "${DEPLOYER_ROLE_ACTIONS}" >"${DEPLOYER_ROLE_FILE}"
+  ROLE_ERR=""
+  if ! ROLE_ERR=$(ensure_custom_role "${DEPLOYER_ROLE_FILE}" 2>&1) \
+    || ! assign_role "${SP_OBJECT_ID}" "${DEPLOYER_ROLE_NAME}" "${RG_ID}" \
+    || ! assign_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${RG_ID}" "$(rbac_admin_condition "${DEPLOYER_ASSIGNABLE_ROLE_IDS[@]}")"; then
+    echo "ERROR: couldn't give ${SP_NAME} its role on ${RESOURCE_GROUP_NAME}${ROLE_ERR:+ ($(head -1 <<<"${ROLE_ERR}"))}."
+    echo "  Your account needs Owner (or User Access Administrator) on ${RESOURCE_GROUP_NAME}."
+    exit 1
   fi
-  if [[ "${attempt}" -eq 5 ]]; then
+  rm -f "${DEPLOYER_ROLE_FILE}"
+  if ! remove_role "${SP_OBJECT_ID}" "Owner" "${RG_ID}"; then
+    echo "⚠ Couldn't remove the Owner role an earlier run gave ${SP_NAME} on ${RESOURCE_GROUP_NAME}. Remove it by hand:"
+    echo "    az role assignment delete --assignee ${SP_OBJECT_ID} --role Owner --scope \"${RG_ID}\""
+  fi
+  echo "✓ ${SP_NAME} can manage the resource types Ekai creates in ${RESOURCE_GROUP_NAME} and assign the roles Terraform assigns -- not Owner."
+else
+  # The custom role is only there if an earlier run had
+  # shared_resource_group = true. Settings rebuilt by recover-tfvars.sh
+  # can't know that, so widening to Owner on what may still be a shared
+  # group takes an explicit yes.
+  SHARED_BEFORE=""
+  if [[ -n "$(az role definition list --name "${DEPLOYER_ROLE_NAME}" --scope "${RG_ID}" --query '[0].name' -o tsv 2>/dev/null)" ]]; then
+    SHARED_BEFORE=1
+    echo "⚠ An earlier deploy of this env had shared_resource_group = true; this run gives ${SP_NAME} Owner on all of ${RESOURCE_GROUP_NAME} instead."
+    read -rp "Continue with Owner? (No: set shared_resource_group = true again and re-run.) [y/N] " WIDEN </dev/tty
+    if [[ ! "${WIDEN}" =~ ^[Yy]$ ]]; then
+      exit 1
+    fi
+  fi
+  if ! assign_role "${SP_OBJECT_ID}" "Owner" "${RG_ID}"; then
     echo "ERROR: failed to grant Owner on ${RG_ID} to ${SP_NAME} after 5 attempts."
     exit 1
   fi
-  sleep $((attempt * 3))
-done
-echo "✓ Owner on ${RESOURCE_GROUP_NAME} granted to ${SP_NAME}."
+  echo "✓ Owner on ${RESOURCE_GROUP_NAME} granted to ${SP_NAME}."
+  if [[ -n "${SHARED_BEFORE}" ]]; then
+    echo "==> Removing the shared-group role an earlier run with shared_resource_group = true set up..."
+    if ! { remove_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${RG_ID}" \
+      && remove_role "${SP_OBJECT_ID}" "${DEPLOYER_ROLE_NAME}" "${RG_ID}" \
+      && az role definition delete --name "${DEPLOYER_ROLE_NAME}" --scope "${RG_ID}" >/dev/null 2>&1; }; then
+      echo "⚠ Couldn't remove all of it (Owner covers everything anyway). Remove '${DEPLOYER_ROLE_NAME}' and Role Based Access Control Administrator on ${RESOURCE_GROUP_NAME} from ${SP_NAME} by hand."
+    fi
+  fi
+fi
 echo
 
 # tls.source = "key_vault": Terraform (running as the deployer SP) grants
@@ -287,32 +354,85 @@ echo
 # ESO's identity only exists once Terraform has created it.
 if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
   TLS_KV_SCOPE="$(cfg_get tls.key_vault_id)/secrets/$(cfg_get tls.key_vault_certificate_name)"
-  KV_SECRETS_USER_ROLE_ID="4633458b-17de-408a-b874-0445c86b69e6"
-  TLS_KV_CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${KV_SECRETS_USER_ROLE_ID}})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${KV_SECRETS_USER_ROLE_ID}}))"
+  TLS_KV_CONDITION=$(rbac_admin_condition "${KEY_VAULT_SECRETS_USER_ROLE_ID}")
   echo "==> tls.source = key_vault -- letting ${SP_NAME} grant ESO read access to your certificate..."
-  for attempt in $(seq 1 5); do
-    if az role assignment create \
-      --assignee-object-id "${SP_OBJECT_ID}" \
-      --assignee-principal-type ServicePrincipal \
-      --role "Role Based Access Control Administrator" \
-      --scope "${TLS_KV_SCOPE}" \
-      --condition "${TLS_KV_CONDITION}" \
-      --condition-version "2.0" >/dev/null 2>&1; then
-      break
-    fi
-    if [[ "${attempt}" -eq 5 ]]; then
-      echo "ERROR: couldn't grant ${SP_NAME} access on ${TLS_KV_SCOPE}."
-      echo "  Your account needs Owner (or User Access Administrator) on that Key Vault."
-      echo "  If someone else administers it, ask them to run this, then re-run this script:"
-      echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
-      echo "      --role \"Role Based Access Control Administrator\" --scope \"${TLS_KV_SCOPE}\" \\"
-      echo "      --condition $(shell_quote "${TLS_KV_CONDITION}") --condition-version 2.0"
-      exit 1
-    fi
-    sleep $((attempt * 3))
-  done
+  if ! assign_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${TLS_KV_SCOPE}" "${TLS_KV_CONDITION}"; then
+    echo "ERROR: couldn't grant ${SP_NAME} access on ${TLS_KV_SCOPE}."
+    echo "  Your account needs Owner (or User Access Administrator) on that Key Vault."
+    echo "  If someone else administers it, ask them to run this, then re-run this script:"
+    echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
+    echo "      --role \"Role Based Access Control Administrator\" --scope \"${TLS_KV_SCOPE}\" \\"
+    echo "      --condition $(shell_quote "${TLS_KV_CONDITION}") --condition-version 2.0"
+    exit 1
+  fi
   echo "✓ ${SP_NAME} can grant read access to that one certificate, nothing else in the vault."
   echo
+fi
+
+# network.vnet_id in another resource group: Terraform (as the deployer SP)
+# reads your VNet and its two subnets, puts the AKS nodes and the PostgreSQL
+# server in them, links the database's private DNS zone to the VNet, and
+# gives AKS's own identity Network Contributor on the AKS subnet. The SP has
+# no rights there, so it gets a custom role with just those reads and joins
+# on the VNet -- nothing that changes or deletes anything in it -- and "Role
+# Based Access Control Administrator" on the AKS subnet, with a condition that
+# lets it assign and remove Network Contributor and nothing else. A VNet in
+# this env's own resource group is covered by the SP's role there.
+VNET_ID=$(cfg_get network.vnet_id)
+if [[ -n "${VNET_ID}" ]]; then
+  VNET_RG=$(cut -d/ -f5 <<<"${VNET_ID}")
+  if [[ "$(azure_name_key "${VNET_RG}")" == "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
+    echo "==> network.vnet_id is in ${RESOURCE_GROUP_NAME} -- ${SP_NAME}'s role there covers it."
+  else
+    AKS_SUBNET_ID=$(cfg_get network.aks_subnet_id)
+    NETWORK_ROLE_NAME=$(network_join_role_name "${ENV}")
+    NETWORK_ROLE_FILE="${OUT_DIR}/${ENV}-network-join-role.json"
+    SUBNET_RBAC_CONDITION=$(rbac_admin_condition "${NETWORK_CONTRIBUTOR_ROLE_ID}")
+    custom_role_json "${NETWORK_ROLE_NAME}" "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}" \
+      "Read and join one VNet: lets the ekai deployer put AKS and PostgreSQL in its subnets and link a private DNS zone to it. Nothing that changes or deletes anything." \
+      "${NETWORK_JOIN_ROLE_ACTIONS}" >"${NETWORK_ROLE_FILE}"
+
+    echo "==> network.vnet_id -- letting ${SP_NAME} use your VNet ${VNET_ID##*/}..."
+    ROLE_ERR=""
+    if ROLE_ERR=$(ensure_custom_role "${NETWORK_ROLE_FILE}" 2>&1) \
+      && assign_role "${SP_OBJECT_ID}" "${NETWORK_ROLE_NAME}" "${VNET_ID}" \
+      && assign_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${AKS_SUBNET_ID}" "${SUBNET_RBAC_CONDITION}"; then
+      rm -f "${NETWORK_ROLE_FILE}"
+      echo "✓ ${SP_NAME} can read and join ${VNET_ID##*/} and grant AKS Network Contributor on ${AKS_SUBNET_ID##*/}, nothing else there."
+      echo
+    else
+      echo "ERROR: couldn't give ${SP_NAME} access to ${VNET_ID##*/}${ROLE_ERR:+ ($(head -1 <<<"${ROLE_ERR}"))}."
+      echo "  Your account needs Owner (or User Access Administrator) on its resource group, ${VNET_RG}."
+      echo "  If someone else administers it, ask them to run this, then re-run this script:"
+      echo "    az role definition create --role-definition @${NETWORK_ROLE_FILE}"
+      echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
+      echo "      --role \"${NETWORK_ROLE_NAME}\" --scope \"${VNET_ID}\""
+      echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
+      echo "      --role \"Role Based Access Control Administrator\" --scope \"${AKS_SUBNET_ID}\" \\"
+      echo "      --condition $(shell_quote "${SUBNET_RBAC_CONDITION}") --condition-version 2.0"
+      exit 1
+    fi
+  fi
+fi
+
+# Grants an earlier run made for settings that have changed since (another
+# certificate source, another VNet, a group no longer shared) would otherwise
+# outlive their use: a leftover one on a Key Vault certificate still lets the
+# SP give itself read access to that certificate's private key.
+KEEP_RBAC_SCOPES=""
+KEEP_JOIN_SCOPE=""
+if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
+  KEEP_RBAC_SCOPES="${TLS_KV_SCOPE}"$'\n'
+fi
+if [[ -n "${VNET_ID}" && "$(azure_name_key "${VNET_RG}")" != "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
+  KEEP_RBAC_SCOPES+="${AKS_SUBNET_ID}"$'\n'
+  KEEP_JOIN_SCOPE="${VNET_ID}"
+fi
+if cfg_bool shared_resource_group; then
+  KEEP_RBAC_SCOPES+="${RG_ID}"$'\n'
+fi
+if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV}")" "${KEEP_RBAC_SCOPES}" "${KEEP_JOIN_SCOPE}"; then
+  echo "⚠ Couldn't check ${SP_NAME} for grants an earlier run made outside ${RESOURCE_GROUP_NAME}; nothing was removed."
 fi
 
 # Key Vault purge role -- only when purge_vault_on_destroy = true in this
@@ -354,24 +474,9 @@ if cfg_bool purge_vault_on_destroy; then
     }" >/dev/null
   fi
 
-  ALREADY_ASSIGNED=$(az role assignment list --assignee "${SP_OBJECT_ID}" --role "${PURGE_ROLE_NAME}" --scope "/subscriptions/${SUBSCRIPTION_ID}" --query "[0].id" -o tsv 2>/dev/null || echo "")
-  if [[ -n "${ALREADY_ASSIGNED}" ]]; then
-    echo "==> Already granted (reusing an existing SP) -- continuing."
-  else
-    for attempt in $(seq 1 5); do
-      if az role assignment create \
-        --assignee-object-id "${SP_OBJECT_ID}" \
-        --assignee-principal-type ServicePrincipal \
-        --role "${PURGE_ROLE_NAME}" \
-        --scope "/subscriptions/${SUBSCRIPTION_ID}" >/dev/null 2>&1; then
-        break
-      fi
-      if [[ "${attempt}" -eq 5 ]]; then
-        echo "ERROR: failed to grant '${PURGE_ROLE_NAME}' on /subscriptions/${SUBSCRIPTION_ID} to ${SP_NAME} after 5 attempts."
-        exit 1
-      fi
-      sleep $((attempt * 3))
-    done
+  if ! assign_role "${SP_OBJECT_ID}" "${PURGE_ROLE_NAME}" "/subscriptions/${SUBSCRIPTION_ID}"; then
+    echo "ERROR: failed to grant '${PURGE_ROLE_NAME}' on /subscriptions/${SUBSCRIPTION_ID} to ${SP_NAME} after 5 attempts."
+    exit 1
   fi
   echo "✓ Key Vault purge role granted to ${SP_NAME}."
 else
@@ -386,22 +491,11 @@ echo "──── Step 4/5: State backend ────────────�
 # Terraform reads and writes state with Azure AD (use_azuread_auth in the
 # backend files), which takes a data role -- Owner on the resource group
 # doesn't include one.
-STATE_STORAGE_ACCOUNT="ekaiterraform$(cfg_get env_name)"
 STATE_STORAGE_ACCOUNT_ID=$(az storage account show --name "${STATE_STORAGE_ACCOUNT}" --resource-group "${RESOURCE_GROUP_NAME}" --query id -o tsv)
-for attempt in $(seq 1 5); do
-  if az role assignment create \
-    --assignee-object-id "${SP_OBJECT_ID}" \
-    --assignee-principal-type ServicePrincipal \
-    --role "Storage Blob Data Contributor" \
-    --scope "${STATE_STORAGE_ACCOUNT_ID}" >/dev/null 2>&1; then
-    break
-  fi
-  if [[ "${attempt}" -eq 5 ]]; then
-    echo "ERROR: failed to grant Storage Blob Data Contributor on ${STATE_STORAGE_ACCOUNT} to ${SP_NAME} after 5 attempts."
-    exit 1
-  fi
-  sleep $((attempt * 3))
-done
+if ! assign_role "${SP_OBJECT_ID}" "Storage Blob Data Contributor" "${STATE_STORAGE_ACCOUNT_ID}"; then
+  echo "ERROR: failed to grant Storage Blob Data Contributor on ${STATE_STORAGE_ACCOUNT} to ${SP_NAME} after 5 attempts."
+  exit 1
+fi
 echo "✓ ${SP_NAME} can read and write the Terraform state."
 echo
 

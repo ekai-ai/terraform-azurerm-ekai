@@ -7,7 +7,8 @@
 # What it does:
 #   1. Creates (or verifies) the resource group everything in this env lives
 #      in: ekai-saas-<ENV> -- the one piece of infrastructure Terraform never
-#      creates itself (every module reads it via a data source).
+#      creates itself (every module reads it via a data source). A group
+#      created here is tagged ekai-managed=<env_name>.
 #   2. Creates (or verifies) a storage account: ekaiterraform<ENV>
 #      (lowercase letters + digits only, 3-24 chars total -- Azure's hard
 #      limit on storage account names. The "ekaiterraform" prefix is 13
@@ -33,22 +34,15 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # ── Args ──────────────────────────────────────────────────────────────────────
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 <ENV>"
-  echo "  ENV  environment slug (e.g. customer, dev, qa, prod). Max 11 chars,"
-  echo "       lowercase letters + digits only -- embedded in the storage"
-  echo "       account name (ekaiterraform<ENV>, Azure's 24-char limit)."
+  echo "  ENV  the settings to use: env/<ENV>.tfvars.json or env/<ENV>.tfvars"
   exit 1
 fi
 ENV="$1"
 
-if [[ ! "${ENV}" =~ ^[a-z0-9]{1,11}$ ]]; then
-  echo "ERROR: ENV must be 1-11 lowercase letters/digits only (got '${ENV}')."
-  echo "  Storage account name 'ekaiterraform${ENV}' must fit in Azure's"
-  echo "  24-char, lowercase-alphanumeric-only limit."
-  exit 1
-fi
-
 # shellcheck source=lib/config.sh
 source "${SCRIPT_DIR}/lib/config.sh"
+# shellcheck source=lib/azure.sh
+source "${SCRIPT_DIR}/lib/azure.sh"
 # Exits if env/<ENV>.tfvars.json / env/<ENV>.tfvars is missing or invalid.
 cfg_load "${ENV}"
 REGION=$(cfg_get region)
@@ -79,11 +73,18 @@ echo "==> State storage account: ${STORAGE_ACCOUNT}"
 echo "==> State container: ${CONTAINER}"
 
 # ── Resource group ────────────────────────────────────────────────────────────
-if az group show --name "${RESOURCE_GROUP_NAME}" >/dev/null 2>&1; then
+# Tagged like self-deploy.sh's (see lib/azure.sh): only a group created here
+# carries the tag. Creating an existing group would replace its tags, so a
+# failed check stops here rather than counting as "doesn't exist".
+if ! RG_EXISTS=$(az group exists --name "${RESOURCE_GROUP_NAME}" -o tsv); then
+  echo "ERROR: couldn't check whether resource group ${RESOURCE_GROUP_NAME} exists."
+  exit 1
+fi
+if [[ "${RG_EXISTS}" == "true" ]]; then
   echo "==> Resource group already exists — skipping creation."
 else
   echo "==> Creating resource group..."
-  az group create --name "${RESOURCE_GROUP_NAME}" --location "${REGION}" >/dev/null
+  az group create --name "${RESOURCE_GROUP_NAME}" --location "${REGION}" --tags "${EKAI_MANAGED_TAG}=${ENV_PREFIX}" >/dev/null
 fi
 
 # ── Storage account ───────────────────────────────────────────────────────────
@@ -98,15 +99,17 @@ else
     --sku Standard_LRS \
     --kind StorageV2 \
     --min-tls-version TLS1_2 \
-    --allow-blob-public-access false >/dev/null
+    --allow-blob-public-access false \
+    --allow-shared-key-access false >/dev/null
 fi
 
 # ── RBAC: Storage Blob Data Contributor for the deploying principal ──────────
-# The azurerm backend authenticates via Azure AD (not an access key) by
-# default -- without this role, `terraform init`/`plan`/`apply` fails with a
-# 403 reading/writing the state blob. Newly-created SPs can take ~30-60s to
-# propagate through Entra, same genre as the role assignments Terraform
-# itself makes elsewhere in this repo.
+# The backend files below set use_azuread_auth, so state is read and written
+# with Azure AD, never a storage account key: the account is created with key
+# access off, and it keeps working where Azure Policy turns keys off. That
+# needs a data role -- Owner on the resource group doesn't include one. This
+# grants it to you (the container is created below, and recover-tfvars.sh
+# reads state as you); self-deploy.sh grants it to the deployer SP.
 CALLER_OBJECT_ID=$(az ad signed-in-user show --query id -o tsv 2>/dev/null || \
   az account show --query user.name -o tsv | xargs -I{} az ad sp show --id {} --query id -o tsv 2>/dev/null || true)
 STORAGE_ACCOUNT_ID=$(az storage account show --name "${STORAGE_ACCOUNT}" --resource-group "${RESOURCE_GROUP_NAME}" --query id -o tsv)
@@ -131,13 +134,21 @@ if az storage container show --name "${CONTAINER}" --account-name "${STORAGE_ACC
   echo "==> Container already exists — skipping creation."
 else
   echo "==> Creating container (retrying briefly for RBAC propagation)..."
-  for i in $(seq 1 6); do
+  CONTAINER_CREATED=false
+  for i in $(seq 1 12); do
     if az storage container create --name "${CONTAINER}" --account-name "${STORAGE_ACCOUNT}" --auth-mode login >/dev/null 2>&1; then
+      CONTAINER_CREATED=true
       break
     fi
-    echo "    attempt ${i}/6 failed, retrying in 10s..."
+    echo "    attempt ${i}/12 failed, retrying in 10s..."
     sleep 10
   done
+  if [[ "${CONTAINER_CREATED}" != "true" ]]; then
+    echo "ERROR: couldn't create the ${CONTAINER} container in ${STORAGE_ACCOUNT} after 2 minutes."
+    echo "  Your account needs Storage Blob Data Contributor on ${STORAGE_ACCOUNT_ID} (granted above"
+    echo "  unless that failed), and Azure can take a few minutes to apply a new role. Re-run in a bit."
+    exit 1
+  fi
 fi
 
 # ── Write backend config files ────────────────────────────────────────────────
@@ -147,14 +158,16 @@ cat > "${ENV_DIR}/backend-${ENV}.tfbackend" <<EOF
 resource_group_name  = "${RESOURCE_GROUP_NAME}"
 storage_account_name = "${STORAGE_ACCOUNT}"
 container_name       = "${CONTAINER}"
-key                   = "${ENV_PREFIX}/combined.tfstate"
+key                  = "${ENV_PREFIX}/combined.tfstate"
+use_azuread_auth     = true
 EOF
 
 cat > "${ENV_DIR}/backend-${ENV}-cicd.tfbackend" <<EOF
 resource_group_name  = "${RESOURCE_GROUP_NAME}"
 storage_account_name = "${STORAGE_ACCOUNT}"
 container_name       = "${CONTAINER}"
-key                   = "${ENV_PREFIX}/cicd.tfstate"
+key                  = "${ENV_PREFIX}/cicd.tfstate"
+use_azuread_auth     = true
 EOF
 
 echo ""

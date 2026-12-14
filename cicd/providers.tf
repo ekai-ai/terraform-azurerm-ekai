@@ -58,6 +58,9 @@ data "terraform_remote_state" "combined" {
     storage_account_name = "ekaiterraform${var.env_name}"
     container_name       = "ekaitfstate"
     key                  = "${var.env_name}/combined.tfstate"
+    # Azure AD, not an account key -- same as the backend files
+    # scripts/init-state-backend.sh writes (the account has key access off).
+    use_azuread_auth = true
   }
 }
 

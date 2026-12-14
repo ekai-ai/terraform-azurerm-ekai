@@ -130,13 +130,15 @@ cat > "${REPO_ROOT}/env/backend-${ENV}.tfbackend" << EOF
 resource_group_name  = "${RESOURCE_GROUP_NAME:-ekai-saas-${ENV}}"
 storage_account_name = "${STORAGE_ACCOUNT}"
 container_name       = "${CONTAINER}"
-key                   = "${ENV}/combined.tfstate"
+key                  = "${ENV}/combined.tfstate"
+use_azuread_auth     = true
 EOF
 cat > "${REPO_ROOT}/env/backend-${ENV}-cicd.tfbackend" << EOF
 resource_group_name  = "${RESOURCE_GROUP_NAME:-ekai-saas-${ENV}}"
 storage_account_name = "${STORAGE_ACCOUNT}"
 container_name       = "${CONTAINER}"
-key                   = "${ENV}/cicd.tfstate"
+key                  = "${ENV}/cicd.tfstate"
+use_azuread_auth     = true
 EOF
 
 rm -f "${STATE_FILE}"

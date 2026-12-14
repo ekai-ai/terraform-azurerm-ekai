@@ -1,4 +1,59 @@
+locals {
+  overlay = var.network.plugin_mode == "overlay"
 
+  # The ranges the cluster uses inside itself, which must not overlap the
+  # VNet; and the ranges AKS refuses for those and for the VNet.
+  cluster_ranges      = compact([var.network.service_cidr, local.overlay ? var.network.pod_cidr : ""])
+  aks_reserved_ranges = ["169.254.0.0/16", "172.30.0.0/16", "172.31.0.0/16", "192.0.2.0/24"]
+  range_pairs = concat(
+    [for p in setproduct(local.cluster_ranges, var.vnet_address_space) : { range = p[0], other = "the VNet's ${p[1]}", cidr = p[1] }],
+    [for p in setproduct(concat(local.cluster_ranges, var.vnet_address_space), local.aks_reserved_ranges) : { range = p[0], other = "AKS's reserved ${p[1]}", cidr = p[1] }],
+  )
+  # Two IPv4 ranges overlap when they're the same network at the shorter of
+  # their two prefix lengths.
+  overlapping_ranges = [
+    for p in local.range_pairs : "${p.range} overlaps ${p.other}"
+    if cidrhost("${split("/", p.range)[0]}/${min(tonumber(split("/", p.range)[1]), tonumber(split("/", p.cidr)[1]))}", 0)
+    == cidrhost("${split("/", p.cidr)[0]}/${min(tonumber(split("/", p.range)[1]), tonumber(split("/", p.cidr)[1]))}", 0)
+  ]
+
+  # Nodes at the autoscalers' maximum plus the upgrade surge below (60% on
+  # the system pool, 50% on apps). Classic Azure CNI gives every pod a
+  # subnet IP -- AKS's default 30 pods per node, plus the node's own; overlay
+  # needs just the node's.
+  max_nodes            = var.system_node_pool_max_count + ceil(var.system_node_pool_max_count * 0.6) + var.app_node_pool_max_count + ceil(var.app_node_pool_max_count * 0.5)
+  subnet_ips_needed    = local.overlay ? local.max_nodes : local.max_nodes * 31
+  subnet_ips_available = pow(2, 32 - tonumber(split("/", var.subnet_prefixes[0])[1])) - 5 # Azure keeps 5 per subnet
+}
+
+# A subnet in the client's VNet: AKS gets its own identity with Network
+# Contributor on that one subnet, granted before the cluster exists --
+# Microsoft's order for a VNet AKS doesn't own. (In a VNet this module
+# creates, the cluster's system-assigned identity is enough, as before.)
+resource "azurerm_user_assigned_identity" "control_plane" {
+  count               = var.byo_vnet ? 1 : 0
+  name                = "${var.env_name}-aks-uami"
+  resource_group_name = var.resource_group_name
+  location            = var.region
+  tags                = var.tags
+}
+
+resource "azurerm_role_assignment" "control_plane_subnet" {
+  count                = var.byo_vnet ? 1 : 0
+  scope                = var.subnet_id
+  role_definition_name = "Network Contributor"
+  principal_id         = azurerm_user_assigned_identity.control_plane[0].principal_id
+  # Created in this apply; Entra can take a minute to show it.
+  skip_service_principal_aad_check = true
+}
+
+# AKS checks the identity's rights on the subnet when it creates the cluster,
+# and a new role assignment takes a while to apply.
+resource "time_sleep" "control_plane_subnet_role" {
+  count           = var.byo_vnet ? 1 : 0
+  create_duration = "60s"
+  depends_on      = [azurerm_role_assignment.control_plane_subnet]
+}
 
 resource "azurerm_kubernetes_cluster" "aks" {
   name                = var.cluster_name
@@ -42,7 +97,7 @@ resource "azurerm_kubernetes_cluster" "aks" {
     # (kube-dns, azure-cni, kube-proxy) tolerate this. All other workloads
     # (platform tools + app pods) land on the separate "apps" node pool.
     only_critical_addons_enabled = true
-    vnet_subnet_id               = var.vnet_subnet_id[0]
+    vnet_subnet_id               = var.subnet_id
     os_disk_size_gb              = 64
     host_encryption_enabled      = false
     node_public_ip_enabled       = false
@@ -65,18 +120,23 @@ resource "azurerm_kubernetes_cluster" "aks" {
   }
 
   identity {
-    type = "SystemAssigned"
+    type         = var.byo_vnet ? "UserAssigned" : "SystemAssigned"
+    identity_ids = var.byo_vnet ? [azurerm_user_assigned_identity.control_plane[0].id] : null
   }
 
   tags = var.tags
 
+  # Defaults are what every install so far has: Azure CNI, 10.1.0.0/16.
+  # Changing any of these later replaces the cluster (self-deploy.sh refuses
+  # such a plan), so they're settings for a new install.
   network_profile {
-    network_plugin    = "azure"
-    network_policy    = "calico"
-    service_cidr      = "10.1.0.0/16"
-    dns_service_ip    = "10.1.0.10"
-    load_balancer_sku = "standard"
-
+    network_plugin      = "azure"
+    network_plugin_mode = local.overlay ? "overlay" : null
+    network_policy      = "calico"
+    pod_cidr            = local.overlay ? var.network.pod_cidr : null
+    service_cidr        = var.network.service_cidr
+    dns_service_ip      = var.network.dns_service_ip
+    load_balancer_sku   = "standard"
   }
 
   oms_agent {
@@ -115,7 +175,28 @@ resource "azurerm_kubernetes_cluster" "aks" {
       default_node_pool[0].node_count,
       kubernetes_version,
     ]
+
+    precondition {
+      condition     = length(local.overlapping_ranges) == 0
+      error_message = "Address ranges overlap: ${join("; ", local.overlapping_ranges)}. Pick a network.service_cidr (and, with overlay, network.pod_cidr) outside the VNet's address space and AKS's reserved ranges (${join(", ", local.aks_reserved_ranges)}); a VNet inside a reserved range can't be used for AKS at all."
+    }
+
+    # Only for a client's subnet: a VNet this module creates was sized for the
+    # defaults, and installs that raised the node counts since have been
+    # running fine.
+    precondition {
+      condition     = !var.byo_vnet || local.subnet_ips_available >= local.subnet_ips_needed
+      error_message = "network.aks_subnet_id (${var.subnet_prefixes[0]}) has ${local.subnet_ips_available} usable addresses, but up to ${local.max_nodes} nodes (autoscaler maximum plus upgrade surge) need ${local.subnet_ips_needed}${local.overlay ? "" : " -- 31 each with classic Azure CNI"}. Use a bigger subnet, lower the node pool maximums${local.overlay ? "" : ", or set network.plugin_mode = \"overlay\""}."
+    }
+
+    # Overlay gives every node a /24 of the pod range.
+    precondition {
+      condition     = !local.overlay || pow(2, 24 - tonumber(split("/", var.network.pod_cidr)[1])) >= local.max_nodes
+      error_message = "network.pod_cidr (${var.network.pod_cidr}) has room for ${floor(pow(2, 24 - tonumber(split("/", var.network.pod_cidr)[1])))} nodes -- overlay gives each one a /24 -- but the node pools can grow to ${local.max_nodes} (autoscaler maximum plus upgrade surge). Use a bigger pod range: a /20 holds 16."
+    }
   }
+
+  depends_on = [time_sleep.control_plane_subnet_role]
 }
 
 # App (user) node pool — all workloads land here: platform tools (ArgoCD,
@@ -127,7 +208,7 @@ resource "azurerm_kubernetes_cluster_node_pool" "apps" {
   kubernetes_cluster_id  = azurerm_kubernetes_cluster.aks.id
   mode                   = "User"
   vm_size                = var.app_vm_size
-  vnet_subnet_id         = var.vnet_subnet_id[0]
+  vnet_subnet_id         = var.subnet_id
   os_disk_size_gb        = 128
   node_public_ip_enabled = false
   max_count              = var.app_node_pool_max_count
@@ -186,11 +267,6 @@ resource "azurerm_monitor_diagnostic_setting" "settings" {
 # cert-manager's identity for Let's Encrypt DNS01 challenges. Not created when
 # the client brings their own certificate: nothing else needs write access to
 # the DNS zone from inside the cluster.
-data "azurerm_dns_zone" "ekai-saas" {
-  count               = var.cert_manager_enabled ? 1 : 0
-  name                = var.dns_zone
-  resource_group_name = var.resource_group_name
-}
 resource "azurerm_user_assigned_identity" "cert_manager_uami" {
   count               = var.cert_manager_enabled ? 1 : 0
   name                = "${var.env_name}-cert-uami"
@@ -210,7 +286,7 @@ resource "azurerm_federated_identity_credential" "cert_manager" {
 
 resource "azurerm_role_assignment" "dns_contributor" {
   count                = var.cert_manager_enabled ? 1 : 0
-  scope                = data.azurerm_dns_zone.ekai-saas[0].id
+  scope                = var.dns_zone_id
   role_definition_name = "DNS Zone Contributor"
   principal_id         = azurerm_user_assigned_identity.cert_manager_uami[0].principal_id
 }

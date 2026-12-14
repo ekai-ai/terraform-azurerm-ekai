@@ -246,6 +246,13 @@ variable "network" {
         CNI, every pod (31 per node, at the node pools' maximum plus upgrade
         surge -- a /23 for the default counts). AKS then gets its own managed
         identity with Network Contributor on aks_subnet_id.
+      postgres_private_dns_zone_id -- with vnet_id: an existing private DNS
+        zone (e.g. a central one in a hub) for the PostgreSQL server's
+        address, instead of one created in the env's resource group. Its name
+        ends in .postgres.database.azure.com, and something has to answer for
+        it inside the VNet: a link from the zone to the VNet, or DNS servers
+        that forward to Azure DNS where it is linked. Can be in another
+        resource group or subscription.
       plugin_mode -- "" (Azure CNI: pods get VNet addresses) or "overlay" (Azure
         CNI Overlay: pods get addresses from pod_cidr, outside the VNet, so the
         subnet only needs one per node).
@@ -257,13 +264,14 @@ variable "network" {
     recreates the cluster, and self-deploy.sh refuses that plan.
   EOT
   type = object({
-    vnet_id            = optional(string)
-    aks_subnet_id      = optional(string)
-    postgres_subnet_id = optional(string)
-    plugin_mode        = optional(string, "")
-    pod_cidr           = optional(string, "10.244.0.0/16")
-    service_cidr       = optional(string, "10.1.0.0/16")
-    dns_service_ip     = optional(string, "10.1.0.10")
+    vnet_id                      = optional(string)
+    aks_subnet_id                = optional(string)
+    postgres_subnet_id           = optional(string)
+    postgres_private_dns_zone_id = optional(string)
+    plugin_mode                  = optional(string, "")
+    pod_cidr                     = optional(string, "10.244.0.0/16")
+    service_cidr                 = optional(string, "10.1.0.0/16")
+    dns_service_ip               = optional(string, "10.1.0.10")
   })
   default  = {}
   nullable = false
@@ -286,6 +294,16 @@ variable "network" {
       ]) && try(lower(var.network.aks_subnet_id) != lower(var.network.postgres_subnet_id), false)
     )
     error_message = "With network.vnet_id, set network.aks_subnet_id and network.postgres_subnet_id to two different subnets of that VNet (<vnet_id>/subnets/<name>). Without it, leave both unset."
+  }
+
+  validation {
+    condition     = var.network.postgres_private_dns_zone_id == null || can(regex("(?i)^/subscriptions/[0-9a-f-]{36}/resourceGroups/[^/]+/providers/Microsoft\\.Network/privateDnsZones/[^/]+\\.postgres\\.database\\.azure\\.com$", var.network.postgres_private_dns_zone_id))
+    error_message = "network.postgres_private_dns_zone_id must be a private DNS zone's resource ID, and the zone's name has to end in .postgres.database.azure.com: /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Network/privateDnsZones/<name>.postgres.database.azure.com."
+  }
+
+  validation {
+    condition     = var.network.postgres_private_dns_zone_id == null || var.network.vnet_id != null
+    error_message = "network.postgres_private_dns_zone_id needs network.vnet_id: with the VNet created here, the zone is created here too. Set your VNet and subnets as well, or leave the zone unset."
   }
 
   validation {

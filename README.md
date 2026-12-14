@@ -180,6 +180,20 @@ What the VNet needs:
 - **DNS:** the database's hostname is in a private DNS zone linked to the
   VNet. If the VNet uses your own DNS servers, they have to forward
   `*.postgres.database.azure.com` to Azure DNS (`168.63.129.16`).
+- **Your own DNS zone (optional):** by default that zone is created in the
+  env's resource group. To use one you already have, a central zone in your
+  hub say, add `postgres_private_dns_zone_id` to `network`:
+
+  ```hcl
+  postgres_private_dns_zone_id = "/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Network/privateDnsZones/<name>.postgres.database.azure.com"
+  ```
+
+  Its name has to end in `.postgres.database.azure.com`. It can be in
+  another resource group or subscription; in another subscription,
+  `Microsoft.DBforPostgreSQL` has to be registered there too. Nothing is
+  created in the zone except the server's record, which Azure adds and
+  removes itself, so the zone has to answer inside the VNet already: linked
+  to it, or reached through your DNS servers.
 - **Traffic:** a network security group on the AKS subnet has to let your
   users reach the ingress load balancer on TCP 80 and 443. Outbound traffic
   through a firewall (a default route to it on the AKS subnet) isn't
@@ -187,10 +201,12 @@ What the VNet needs:
 
 AKS gets its own managed identity with Network Contributor on the AKS
 subnet. With the VNet in another resource group, `self-deploy.sh` also lets
-the deployer read and join it, and nothing more — see
+the deployer read and join it, and nothing more; with your own DNS zone,
+it gets Private DNS Zone Contributor on that zone — see
 [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md).
 `preflight.sh` checks all of the above that Azure can show it (not networks
-behind a VPN), and `self-deploy-destroy.sh` leaves your VNet in place.
+behind a VPN), and `self-deploy-destroy.sh` leaves your VNet and DNS zone
+in place.
 
 The network settings are for a new install: changing them on an existing
 one means a new cluster, which `self-deploy.sh` refuses to do.

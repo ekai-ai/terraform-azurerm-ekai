@@ -183,6 +183,15 @@ subnets instead. Its outputs are the same either way, so `modules/aks` and
 `modules/postgresql_server` don't need to know which it is. The database's
 private DNS zone is linked to whichever VNet it is.
 
+With `var.network.postgres_private_dns_zone_id` too, `modules/postgresql_server`
+creates neither the zone nor its VNet link (both counted on the setting,
+with `moved` blocks for existing installs) and gives the server the client's
+zone. Linking that zone, or forwarding to it, is the client's; `preflight.sh`
+checks it. A central zone usually sits in a hub that hub-and-spoke policies
+keep spokes from creating zones in, which is why the setting exists. The
+server's `private_dns_zone_id` updates in place (azurerm 4.9), so switching
+between the two on an existing install doesn't recreate the database.
+
 In the client's subnet the cluster runs as a user-assigned identity with
 Network Contributor on that subnet, granted a minute before the cluster is
 created: the order Microsoft documents for a VNet AKS doesn't own. In a
@@ -339,7 +348,7 @@ files identically.
 |---|---|---|
 | `vnet_cidr` | `"10.0.0.0/16"` | CIDR of the VNet this repo creates — unused with `network.vnet_id` |
 | `pub_sub_1_a_cidr` / `pri_sub_1_cidr` / `pri_sub_2_cidr` / `pri_sub_3_cidr` | `/24`, three `/22`s | Public + 3 private subnet CIDRs (AKS in `pri_sub_1`, PostgreSQL in `pri_sub_2`) — unused with `network.vnet_id` |
-| `network` | `{}` → a VNet from `vnet_cidr`, Azure CNI | `vnet_id` / `aks_subnet_id` / `postgres_subnet_id`: your own VNet and two of its subnets, all three or none. `plugin_mode` (`""` Azure CNI, `"overlay"`), `pod_cidr` (`"10.244.0.0/16"`, overlay only), `service_cidr` (`"10.1.0.0/16"`), `dns_service_ip` (`"10.1.0.10"`). New installs only — see [Your own VNet](#your-own-vnet) |
+| `network` | `{}` → a VNet from `vnet_cidr`, Azure CNI | `vnet_id` / `aks_subnet_id` / `postgres_subnet_id`: your own VNet and two of its subnets, all three or none. `postgres_private_dns_zone_id` (with `vnet_id`): your own private DNS zone for the database. `plugin_mode` (`""` Azure CNI, `"overlay"`), `pod_cidr` (`"10.244.0.0/16"`, overlay only), `service_cidr` (`"10.1.0.0/16"`), `dns_service_ip` (`"10.1.0.10"`). New installs only — see [Your own VNet](#your-own-vnet) |
 | `cluster_name` | `null` → `"ekai-saas-aks-<env_name>"` | AKS cluster name |
 | `cluster_version` | `null` → AKS's default version at creation | Kubernetes version — later changes are ignored, upgrade AKS itself |
 | `sku_tier` | `"Standard"` | AKS pricing tier — `Free` has no uptime SLA |

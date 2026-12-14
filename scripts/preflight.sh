@@ -17,7 +17,9 @@
 #     reserved ones, and with your own VNet (network.vnet_id): that it's in
 #     `region`, that the subnets exist, the AKS subnet isn't delegated and
 #     has a free address for every node (and pod, with classic Azure CNI),
-#     the PostgreSQL subnet is delegated to PostgreSQL and big enough; with
+#     the PostgreSQL subnet is delegated to PostgreSQL and big enough, and
+#     your private DNS zone for it (network.postgres_private_dns_zone_id)
+#     exists and is linked to the VNet; with
 #     warnings for what can stop traffic without failing the deploy: custom
 #     DNS servers, a network security group or a default route through a
 #     firewall on the AKS subnet, ranges that overlap peered networks
@@ -270,7 +272,9 @@ check_network() {
   # The database's private DNS zone is linked to the VNet; the VNet's own DNS
   # servers only answer for it if they forward to Azure DNS.
   dns=$(jq -r '.dhcpOptions.dnsServers // [] | join(", ")' <<<"${vnet_json}")
-  if [[ -n "${dns}" ]]; then
+  if [[ -n "$(cfg_get network.postgres_private_dns_zone_id)" ]]; then
+    check_postgres_dns_zone "${vnet_id}" "${dns}"
+  elif [[ -n "${dns}" ]]; then
     check_warn "${vnet_name} uses its own DNS servers (${dns}). The cluster can only find the PostgreSQL server if they forward *.postgres.database.azure.com to Azure DNS (168.63.129.16)."
   fi
 
@@ -356,6 +360,50 @@ check_network() {
 
   if [[ "$(azure_name_key "${vnet_rg}")" != "$(azure_name_key "${rg}")" ]]; then
     echo "  self-deploy.sh lets the deployer read and join ${vnet_name}, and give AKS Network Contributor on ${aks_subnet_id##*/} -- your account needs Owner or User Access Administrator on ${vnet_name}."
+  fi
+  rm -rf "${tmp:?}"
+}
+
+# network.postgres_private_dns_zone_id: the client's zone for the database's
+# address. Azure writes the server's record into it, but doesn't link it to
+# the VNet -- something in the VNet has to answer for it already: a link from
+# the zone, or DNS servers that forward to Azure DNS where it's linked.
+check_postgres_dns_zone() {
+  local vnet_id="$1" dns="$2" zone_id zone_sub zone_rg zone tmp state links
+  zone_id=$(cfg_get network.postgres_private_dns_zone_id)
+  zone_sub=$(cut -d/ -f3 <<<"${zone_id}")
+  zone_rg=$(cut -d/ -f5 <<<"${zone_id}")
+  zone="${zone_id##*/}"
+  tmp=$(mktemp -d)
+
+  if ! az network private-dns zone show --ids "${zone_id}" -o none 2>"${tmp}/err"; then
+    check_fail "can't read private DNS zone ${zone_id} -- check network.postgres_private_dns_zone_id, and that your account can see it ($(head -1 "${tmp}/err"))."
+    rm -rf "${tmp:?}"
+    return 0
+  fi
+  check_ok "PostgreSQL's address goes in your private DNS zone ${zone}"
+
+  # Azure's own requirement for a zone in another subscription.
+  if [[ "$(azure_name_key "${zone_sub}")" != "$(azure_name_key "$(cfg_get subscription_id)")" ]]; then
+    state=$(az provider show --namespace Microsoft.DBforPostgreSQL --subscription "${zone_sub}" --query registrationState -o tsv 2>/dev/null || true)
+    if [[ "${state}" != "Registered" ]]; then
+      check_fail "${zone} is in subscription ${zone_sub}, where Microsoft.DBforPostgreSQL isn't registered${state:+ (${state})}. Azure needs it there too, or the server never finishes creating: az provider register --namespace Microsoft.DBforPostgreSQL --subscription ${zone_sub}"
+    fi
+  fi
+
+  if [[ -n "${dns}" ]]; then
+    check_warn "${vnet_id##*/} uses its own DNS servers (${dns}). The cluster can only find the PostgreSQL server if they resolve ${zone}: forward it, or *.postgres.database.azure.com, to Azure DNS (168.63.129.16) from a VNet ${zone} is linked to."
+  elif ! links=$(az network private-dns link vnet list --subscription "${zone_sub}" --resource-group "${zone_rg}" \
+    --zone-name "${zone}" --query "[].virtualNetwork.id" -o tsv 2>"${tmp}/err"); then
+    check_warn "can't list ${zone}'s VNet links ($(head -1 "${tmp}/err")). ${vnet_id##*/} uses Azure DNS, so the cluster only finds the PostgreSQL server if ${zone} is linked to it."
+  elif grep -Fxiq -- "${vnet_id}" <<<"${links}"; then
+    check_ok "${zone} is linked to ${vnet_id##*/}"
+  else
+    check_fail "${zone} isn't linked to ${vnet_id##*/}, which uses Azure DNS, so the cluster couldn't find the PostgreSQL server. Link it: az network private-dns link vnet create --subscription ${zone_sub} --resource-group ${zone_rg} --zone-name ${zone} --name ${vnet_id##*/} --virtual-network ${vnet_id} --registration-enabled false"
+  fi
+
+  if [[ "$(azure_name_key "${zone_sub}/${zone_rg}")" != "$(azure_name_key "$(cfg_get subscription_id)/$(cfg_get resource_group_name)")" ]]; then
+    echo "  self-deploy.sh gives the deployer Private DNS Zone Contributor on ${zone} -- your account needs Owner or User Access Administrator on it."
   fi
   rm -rf "${tmp:?}"
 }

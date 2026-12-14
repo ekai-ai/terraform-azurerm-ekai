@@ -174,6 +174,7 @@ module "postgresql_server" {
   region                              = var.region
   vnet_id                             = module.vnet.vnet_id
   subnet_id                           = module.vnet.postgres_subnet_id
+  private_dns_zone_id                 = var.network.postgres_private_dns_zone_id
   postgres_flexible_server_sku_name   = var.postgres_flexible_server_sku_name
   postgres_flexible_server_storage_mb = var.postgres_flexible_server_storage_mb
   resource_group_name                 = var.resource_group_name

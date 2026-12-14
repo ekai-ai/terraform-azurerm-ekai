@@ -246,8 +246,24 @@ if [[ -n "${VNET_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "${VNET_RG}")
   fi
 fi
 
+# network.postgres_private_dns_zone_id outside this env's resource group:
+# the destroy above deleted the server, and Azure its record in the zone;
+# this removes the SP's Private DNS Zone Contributor there. The zone is
+# yours and stays. Done here, by scope, because the sweep below only sees
+# this subscription and the zone can be in another.
+PG_DNS_ZONE_ID=$(cfg_get network.postgres_private_dns_zone_id)
+if [[ -n "${PG_DNS_ZONE_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "$(cut -d/ -f3,5 <<<"${PG_DNS_ZONE_ID}")")" != "$(azure_name_key "${SUBSCRIPTION_ID}/${RESOURCE_GROUP_NAME}")" ]]; then
+  echo
+  if remove_role "${SP_OBJECT_ID}" "Private DNS Zone Contributor" "${PG_DNS_ZONE_ID}"; then
+    echo "✓ Removed ${SP_NAME}'s access to your private DNS zone ${PG_DNS_ZONE_ID##*/}."
+  else
+    echo "⚠ Couldn't remove ${SP_NAME}'s access to your private DNS zone ${PG_DNS_ZONE_ID##*/}. As an admin of that zone, run:"
+    echo "    az role assignment delete --assignee ${SP_OBJECT_ID} --role \"Private DNS Zone Contributor\" --scope \"${PG_DNS_ZONE_ID}\""
+  fi
+fi
+
 # Anything else of the same kinds still assigned to the SP comes from an
-# earlier run's settings (another certificate, another VNet).
+# earlier run's settings (another certificate, another VNet or DNS zone).
 if [[ -n "${SP_OBJECT_ID}" ]]; then
   if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV_NAME}")" "$(if cfg_bool shared_resource_group; then echo "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}"; fi)" ""; then
     echo "⚠ Couldn't check ${SP_NAME} for grants left from earlier runs."

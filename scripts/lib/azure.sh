@@ -56,21 +56,25 @@ remove_role() {
 }
 
 # sweep_grants <object id> <join role name> <RBAC admin scopes to keep>
-# <join role scope to keep>: removes the SP's "Role Based Access Control
-# Administrator" and <join role> assignments at any other scope -- what an
-# earlier run granted for settings that have changed since (a Key Vault
-# certificate no longer used, another VNet, a group no longer shared). Those
-# are the only roles looked at; anything else assigned to the SP stays. The
-# scopes to keep are newline-separated and compared case-insensitively.
+# <join role scope to keep> [<DNS zone scope to keep>]: removes the SP's
+# "Role Based Access Control Administrator", <join role> and "Private DNS
+# Zone Contributor" assignments at any other scope -- what an earlier run
+# granted for settings that have changed since (a Key Vault certificate no
+# longer used, another VNet or DNS zone, a group no longer shared). Those are
+# the only roles looked at; anything else assigned to the SP stays. The
+# scopes to keep are newline-separated and compared case-insensitively. Only
+# the current subscription is looked at: a grant on a DNS zone in another
+# subscription is removed by self-deploy-destroy.sh, not by a later run.
 sweep_grants() {
-  local sp="$1" join_role="$2" keep_rbac="$3" keep_join="$4" rows id scope role keep
+  local sp="$1" join_role="$2" keep_rbac="$3" keep_join="$4" keep_zone="${5:-}" rows id scope role keep
   rows=$(az role assignment list --assignee-object-id "${sp}" --all \
-    --query "[?roleDefinitionName=='Role Based Access Control Administrator' || roleDefinitionName=='${join_role}'].[id, scope, roleDefinitionName]" \
+    --query "[?roleDefinitionName=='Role Based Access Control Administrator' || roleDefinitionName=='Private DNS Zone Contributor' || roleDefinitionName=='${join_role}'].[id, scope, roleDefinitionName]" \
     -o tsv 2>/dev/null) || return 1
   while IFS=$'\t' read -r id scope role; do
     [[ -n "${id}" ]] || continue
     keep="${keep_rbac}"
     [[ "${role}" == "${join_role}" ]] && keep="${keep_join}"
+    [[ "${role}" == "Private DNS Zone Contributor" ]] && keep="${keep_zone}"
     if ! grep -Fxiq -- "${scope}" <<<"${keep}"; then
       az role assignment delete --ids "${id}" >/dev/null 2>&1 || return 1
       echo "  removed ${role} on ${scope} (from an earlier run's settings)"

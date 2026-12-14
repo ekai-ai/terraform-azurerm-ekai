@@ -165,6 +165,20 @@ for them and stops; re-run it once they've run them. `self-deploy-destroy.sh`
 removes both grants and the custom role after the destroy. The VNet itself
 stays.
 
+With your own private DNS zone for the database
+(`network.postgres_private_dns_zone_id`) outside this env's resource group,
+`self-deploy.sh` also grants the deployer SP:
+
+```
+Private DNS Zone Contributor              # scope: that one zone
+```
+
+Azure adds the server's record to the zone only for a caller who can manage
+it. Granting it needs Owner or User Access Administrator on the zone; if
+someone else administers it, `self-deploy.sh` prints the command and stops.
+`self-deploy-destroy.sh` removes the grant after the destroy. The zone
+stays.
+
 ## Where each permission is used
 
 | Permission | Where | Why |
@@ -183,6 +197,8 @@ stays.
 | Role Based Access Control Administrator, conditional (deployer SP, one certificate, optional) | root Terraform apply/destroy (`tls.source = "key_vault"` only) | creating and removing ESO's Key Vault Secrets User assignment on that certificate |
 | Ekai network join (deployer SP, your VNet, optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | reading the VNet and its subnets, placing the AKS nodes and the PostgreSQL server in them, linking the database's private DNS zone |
 | Role Based Access Control Administrator, conditional (deployer SP, the AKS subnet, optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | creating and removing AKS's Network Contributor on that subnet |
+| `Owner`/`User Access Administrator` (bootstrapping identity, your private DNS zone) | `self-deploy.sh` Step 3, `self-deploy-destroy.sh` (`network.postgres_private_dns_zone_id` outside this env's resource group only) | granting, and later removing, the deployer SP's Private DNS Zone Contributor on that zone |
+| Private DNS Zone Contributor (deployer SP, your private DNS zone, optional) | root Terraform apply/destroy (`network.postgres_private_dns_zone_id` outside this env's resource group only) | putting the PostgreSQL server's address in that zone |
 | Key Vault purge role (deployer SP, subscription, optional) | `terraform destroy` via the `azurerm` provider's `purge_soft_delete_on_destroy` feature flag | purges the soft-deleted vault immediately on destroy instead of leaving it in Azure's normal 7-day soft-delete window |
 
 ## Why Owner, not a narrower custom role, for the bootstrapping identity

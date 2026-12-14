@@ -163,6 +163,61 @@ run "subnets_must_differ" {
   expect_failures = [var.network]
 }
 
+run "client_postgres_dns_zone_in_another_subscription" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id                      = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_id                = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
+      postgres_subnet_id           = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/postgres"
+      postgres_private_dns_zone_id = "/subscriptions/99999999-8888-7777-6666-555555555555/resourceGroups/hub-dns/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+    }
+  }
+}
+
+run "postgres_dns_zone_must_be_a_postgres_zone" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id                      = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_id                = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
+      postgres_subnet_id           = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/postgres"
+      postgres_private_dns_zone_id = "/subscriptions/99999999-8888-7777-6666-555555555555/resourceGroups/hub-dns/providers/Microsoft.Network/privateDnsZones/privatelink.example.com"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "postgres_dns_zone_must_be_a_private_dns_zone" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id                      = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_id                = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
+      postgres_subnet_id           = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/postgres"
+      postgres_private_dns_zone_id = "/subscriptions/99999999-8888-7777-6666-555555555555/resourceGroups/hub-dns/providers/Microsoft.Network/dnsZones/privatelink.postgres.database.azure.com"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "postgres_dns_zone_needs_the_client_vnet" {
+  command = plan
+
+  variables {
+    network = {
+      postgres_private_dns_zone_id = "/subscriptions/99999999-8888-7777-6666-555555555555/resourceGroups/hub-dns/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
 run "unknown_plugin_mode_rejected" {
   command = plan
 
@@ -732,5 +787,72 @@ run "aks_dual_stack_subnet_is_sized_by_its_ipv4_range" {
   assert {
     condition     = azurerm_kubernetes_cluster.aks.network_profile[0].network_plugin_mode == "overlay"
     error_message = "A dual-stack subnet with its IPv6 range first should be sized by its IPv4 range, which is big enough."
+  }
+}
+
+# ── modules/postgresql_server ────────────────────────────────────────────────
+
+run "postgres_creates_and_links_its_dns_zone_by_default" {
+  command = plan
+
+  module {
+    source = "./modules/postgresql_server"
+  }
+
+  variables {
+    region                              = "northeurope"
+    resource_group_name                 = "ekai-saas-acme"
+    env_name                            = "acme"
+    subnet_id                           = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/postgres"
+    vnet_id                             = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+    postgresql_version                  = "16"
+    postgres_flexible_server_sku_name   = "GP_Standard_D2ds_v5"
+    postgres_flexible_server_storage_mb = 32768
+    backend_db_name                     = "ekai_backend"
+    backend_db_username                 = "ekai_backend"
+    backend_db_password                 = "test-password"
+  }
+
+  assert {
+    condition     = length(azurerm_private_dns_zone.ekai-db) == 1 && azurerm_private_dns_zone.ekai-db[0].name == "ekai-acme.postgres.database.azure.com"
+    error_message = "Without a zone of the client's, the server's zone should be created here."
+  }
+
+  assert {
+    condition     = length(azurerm_private_dns_zone_virtual_network_link.ekai) == 1 && azurerm_private_dns_zone_virtual_network_link.ekai[0].virtual_network_id == var.vnet_id
+    error_message = "The zone created here should be linked to the VNet."
+  }
+}
+
+run "postgres_uses_the_client_dns_zone" {
+  command = plan
+
+  module {
+    source = "./modules/postgresql_server"
+  }
+
+  variables {
+    region                              = "northeurope"
+    resource_group_name                 = "ekai-saas-acme"
+    env_name                            = "acme"
+    subnet_id                           = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/postgres"
+    vnet_id                             = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+    postgresql_version                  = "16"
+    postgres_flexible_server_sku_name   = "GP_Standard_D2ds_v5"
+    postgres_flexible_server_storage_mb = 32768
+    backend_db_name                     = "ekai_backend"
+    backend_db_username                 = "ekai_backend"
+    backend_db_password                 = "test-password"
+    private_dns_zone_id                 = "/subscriptions/99999999-8888-7777-6666-555555555555/resourceGroups/hub-dns/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+  }
+
+  assert {
+    condition     = length(azurerm_private_dns_zone.ekai-db) == 0 && length(azurerm_private_dns_zone_virtual_network_link.ekai) == 0
+    error_message = "With the client's zone, no zone or VNet link should be created."
+  }
+
+  assert {
+    condition     = azurerm_postgresql_flexible_server.ekai-db.private_dns_zone_id == var.private_dns_zone_id
+    error_message = "The server should use the client's zone."
   }
 }

@@ -45,15 +45,16 @@ variable "pri_sub_3_cidr" {
 }
 
 variable "network" {
-  description = "The client's own VNet and subnets (null vnet_id: create one from the CIDRs above), the network plugin mode and the cluster's internal ranges -- see the root variable of the same name."
+  description = "The client's own VNet, subnets and PostgreSQL private DNS zone (null vnet_id: create one from the CIDRs above), the network plugin mode and the cluster's internal ranges -- see the root variable of the same name."
   type = object({
-    vnet_id            = optional(string)
-    aks_subnet_id      = optional(string)
-    postgres_subnet_id = optional(string)
-    plugin_mode        = optional(string, "")
-    pod_cidr           = optional(string, "10.244.0.0/16")
-    service_cidr       = optional(string, "10.1.0.0/16")
-    dns_service_ip     = optional(string, "10.1.0.10")
+    vnet_id                      = optional(string)
+    aks_subnet_id                = optional(string)
+    postgres_subnet_id           = optional(string)
+    postgres_private_dns_zone_id = optional(string)
+    plugin_mode                  = optional(string, "")
+    pod_cidr                     = optional(string, "10.244.0.0/16")
+    service_cidr                 = optional(string, "10.1.0.0/16")
+    dns_service_ip               = optional(string, "10.1.0.10")
   })
   default  = {}
   nullable = false

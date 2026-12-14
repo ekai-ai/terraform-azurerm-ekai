@@ -1,14 +1,20 @@
 
 
+# The server's private DNS zone: created here and linked to the VNet, unless
+# the client brings their own (network.postgres_private_dns_zone_id) -- then
+# the zone and its links are theirs, and Azure only writes the server's
+# record into it.
 resource "azurerm_private_dns_zone" "ekai-db" {
+  count               = var.private_dns_zone_id == null ? 1 : 0
   name                = "ekai-${var.env_name}.postgres.database.azure.com"
   resource_group_name = var.resource_group_name
 
   tags = var.tags
 }
 resource "azurerm_private_dns_zone_virtual_network_link" "ekai" {
+  count                 = var.private_dns_zone_id == null ? 1 : 0
   name                  = "ekaiVnetZone.com"
-  private_dns_zone_name = azurerm_private_dns_zone.ekai-db.name
+  private_dns_zone_name = azurerm_private_dns_zone.ekai-db[0].name
   virtual_network_id    = var.vnet_id
   resource_group_name   = var.resource_group_name
   tags                  = var.tags
@@ -23,7 +29,7 @@ resource "azurerm_postgresql_flexible_server" "ekai-db" {
 
   resource_group_name = var.resource_group_name
   delegated_subnet_id = var.subnet_id
-  private_dns_zone_id = azurerm_private_dns_zone.ekai-db.id
+  private_dns_zone_id = var.private_dns_zone_id != null ? var.private_dns_zone_id : azurerm_private_dns_zone.ekai-db[0].id
   sku_name            = var.postgres_flexible_server_sku_name
   # availability_zone (passed from root as zones[0]) wins when set -- confirmed
   # live that leaving this null on a subscription with a restricted zone set
@@ -114,4 +120,12 @@ resource "azurerm_postgresql_flexible_server_database" "ekai-database" {
 #  type              = "ReadWrite"
 #}
 
+moved {
+  from = azurerm_private_dns_zone.ekai-db
+  to   = azurerm_private_dns_zone.ekai-db[0]
+}
 
+moved {
+  from = azurerm_private_dns_zone_virtual_network_link.ekai
+  to   = azurerm_private_dns_zone_virtual_network_link.ekai[0]
+}

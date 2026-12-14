@@ -28,7 +28,9 @@
 #      tls.source = "key_vault" it also lets the deployer SP grant ESO read
 #      access to that one certificate in your vault, and with your own VNet
 #      in another resource group (network.vnet_id), read and join that VNet
-#      and grant AKS Network Contributor on its subnet (see PERMISSIONS.md).
+#      and grant AKS Network Contributor on its subnet, and with your own
+#      private DNS zone for PostgreSQL (network.postgres_private_dns_zone_id),
+#      Private DNS Zone Contributor on that zone (see PERMISSIONS.md).
 #   4. Initializes the Terraform state backend (storage account + container)
 #   5. Optionally runs the actual Terraform deploy — 2 applies (repo root,
 #      then cicd/; down from the original 4 separate layers, but not all the
@@ -419,6 +421,32 @@ if [[ -n "${VNET_ID}" ]]; then
   fi
 fi
 
+# network.postgres_private_dns_zone_id: the PostgreSQL server's address goes
+# in your own private DNS zone, which Azure only does when whoever creates or
+# updates the server can manage that zone. The deployer SP gets Private DNS
+# Zone Contributor on that one zone. A zone in this env's own resource group
+# is covered by the SP's role there.
+PG_DNS_ZONE_ID=$(cfg_get network.postgres_private_dns_zone_id)
+PG_DNS_ZONE_SCOPE=""
+if [[ -n "${PG_DNS_ZONE_ID}" ]]; then
+  if [[ "$(azure_name_key "$(cut -d/ -f3,5 <<<"${PG_DNS_ZONE_ID}")")" == "$(azure_name_key "${SUBSCRIPTION_ID}/${RESOURCE_GROUP_NAME}")" ]]; then
+    echo "==> network.postgres_private_dns_zone_id is in ${RESOURCE_GROUP_NAME} -- ${SP_NAME}'s role there covers it."
+  else
+    PG_DNS_ZONE_SCOPE="${PG_DNS_ZONE_ID}"
+    echo "==> network.postgres_private_dns_zone_id -- letting ${SP_NAME} add PostgreSQL's record to ${PG_DNS_ZONE_ID##*/}..."
+    if ! assign_role "${SP_OBJECT_ID}" "Private DNS Zone Contributor" "${PG_DNS_ZONE_ID}"; then
+      echo "ERROR: couldn't grant ${SP_NAME} Private DNS Zone Contributor on ${PG_DNS_ZONE_ID}."
+      echo "  Your account needs Owner (or User Access Administrator) on that zone."
+      echo "  If someone else administers it, ask them to run this, then re-run this script:"
+      echo "    az role assignment create --assignee-object-id ${SP_OBJECT_ID} --assignee-principal-type ServicePrincipal \\"
+      echo "      --role \"Private DNS Zone Contributor\" --scope \"${PG_DNS_ZONE_ID}\""
+      exit 1
+    fi
+    echo "✓ ${SP_NAME} can manage ${PG_DNS_ZONE_ID##*/}, nothing else there."
+    echo
+  fi
+fi
+
 # Grants an earlier run made for settings that have changed since (another
 # certificate source, another VNet, a group no longer shared) would otherwise
 # outlive their use: a leftover one on a Key Vault certificate still lets the
@@ -665,7 +693,7 @@ migrate_kubectl_provider
 plan_and_apply root
 # As your own login, like the grants above: the deployer SP can't remove its
 # own role assignments.
-if ! (export AZURE_CONFIG_DIR="${ADMIN_AZURE_CONFIG_DIR}" && sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV_NAME}")" "${KEEP_RBAC_SCOPES}" "${KEEP_JOIN_SCOPE}"); then
+if ! (export AZURE_CONFIG_DIR="${ADMIN_AZURE_CONFIG_DIR}" && sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV_NAME}")" "${KEEP_RBAC_SCOPES}" "${KEEP_JOIN_SCOPE}" "${PG_DNS_ZONE_SCOPE}"); then
   echo "⚠ Couldn't check ${SP_NAME} for grants an earlier run made outside ${RESOURCE_GROUP_NAME}; nothing was removed."
 fi
 remove_legacy_minio_settings "$(terraform output -raw key_vault_name)" "$(terraform output -raw secrets_name)"

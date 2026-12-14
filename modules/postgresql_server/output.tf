@@ -7,6 +7,7 @@ output "postgresql_server_fqdn_ekai" {
 output "postgresql_server_admin_login_ekai" {
   description = "Administrator login name for the PostgreSQL server"
   value       = azurerm_postgresql_flexible_server.ekai-db.administrator_login
+  sensitive   = true
 }
 
 output "postgresql_server_admin_password_ekai" {

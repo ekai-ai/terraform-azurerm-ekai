@@ -19,7 +19,8 @@
 #      resource_group_name are already known (the resource group name is
 #      recoverable from the state's own resources too, see below), and
 #      everything else in the template (node size, redis toggles,
-#      cicd_provider, acme_email, ...) is already a sensible default.
+#      cicd_provider, ...) is already a sensible default. acme_email comes
+#      from the Let's Encrypt ClusterIssuer in the state.
 #   3. Writes env/<ENV>.tfvars (starting from customer.tfvars, the values
 #      above substituted in) and both backend config files.
 #
@@ -86,11 +87,40 @@ for r in state["resources"]:
         subscription_id = rid.split("/")[2]
         break
 
-print(f"{dns_zone}|{rg or ''}|{subscription_id}")
+# Let's Encrypt's account email, from the ClusterIssuer cert-manager was
+# given. None when the env used its own certificate (no ClusterIssuer).
+import re
+acme_email = ""
+for r in state["resources"]:
+    if r["type"] == "kubectl_manifest" and r["name"] == "cluster_issuer_prod" and r.get("instances"):
+        m = re.search(r"email:\s*(\S+)", r["instances"][0]["attributes"].get("yaml_body", ""))
+        if m:
+            acme_email = m.group(1)
+        break
+
+print(f"{dns_zone}|{rg or ''}|{subscription_id}|{acme_email}")
 PYEOF
 )
 
-IFS='|' read -r DNS_ZONE RESOURCE_GROUP_NAME SUBSCRIPTION_ID <<< "${VALUES}"
+IFS='|' read -r DNS_ZONE RESOURCE_GROUP_NAME SUBSCRIPTION_ID ACME_EMAIL <<< "${VALUES}"
+
+# The settings must pass the variable validations, or self-deploy-destroy.sh
+# refuses them. Without a subscription in the state, the one az is logged in
+# to is the best guess (the state account was just read through it).
+SUBSCRIPTION_NOTE=""
+if [[ -z "${SUBSCRIPTION_ID}" ]]; then
+  SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+  SUBSCRIPTION_NOTE=" (not in the state; az's current subscription -- check it)"
+fi
+# No ClusterIssuer in the state: the env used its own certificate, which
+# can't be recovered from the state. The .invalid address passes validation
+# (enough for a destroy) but Let's Encrypt refuses to register it, so it
+# can't end up on a real account.
+ACME_NOTE=""
+if [[ -z "${ACME_EMAIL}" ]]; then
+  ACME_EMAIL="unknown@recovered.invalid"
+  ACME_NOTE=" (not in the state -- set acme_email, or tls, before deploying again)"
+fi
 
 if [[ -z "${DNS_ZONE}" ]]; then
   echo "ERROR: couldn't find a managed DNS zone in state -- either this env"
@@ -103,7 +133,8 @@ fi
 echo "  region:              ${REGION}"
 echo "  dns_zone:            ${DNS_ZONE}"
 echo "  resource_group_name: ${RESOURCE_GROUP_NAME:-<not found, left as template default>}"
-echo "  subscription_id:     ${SUBSCRIPTION_ID:-<not found, left as template default>}"
+echo "  subscription_id:     ${SUBSCRIPTION_ID}${SUBSCRIPTION_NOTE}"
+echo "  acme_email:          ${ACME_EMAIL}${ACME_NOTE}"
 
 TFVARS_OUT="${REPO_ROOT}/env/${ENV}.tfvars"
 for existing in "${TFVARS_OUT}" "${TFVARS_OUT}.json"; do
@@ -113,9 +144,13 @@ for existing in "${TFVARS_OUT}" "${TFVARS_OUT}.json"; do
   fi
 done
 
+# The address goes into a sed replacement: escape what sed treats specially there.
+ACME_EMAIL_SED=$(printf '%s' "${ACME_EMAIL}" | sed 's/[\\&|]/\\&/g')
+
 echo "==> Writing ${TFVARS_OUT}..."
 sed \
-  -e "s|^subscription_id[[:space:]]*=.*|subscription_id = \"${SUBSCRIPTION_ID:-00000000-0000-0000-0000-000000000000}\"|" \
+  -e "s|^subscription_id[[:space:]]*=.*|subscription_id = \"${SUBSCRIPTION_ID}\"|" \
+  -e "s|^acme_email[[:space:]]*=.*|acme_email = \"${ACME_EMAIL_SED}\"|" \
   -e "s|^region[[:space:]]*=.*|region = \"${REGION}\"|" \
   -e "s|^env_name[[:space:]]*=.*|env_name = \"${ENV}\"|" \
   -e "s|^resource_group_name[[:space:]]*=.*|resource_group_name = \"${RESOURCE_GROUP_NAME:-ekai-saas-${ENV}}\"|" \

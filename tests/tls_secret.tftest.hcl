@@ -45,8 +45,8 @@ run "file_writes_a_reflected_tls_secret" {
   }
 
   assert {
-    condition     = kubernetes_secret.file[0].type == "kubernetes.io/tls" && kubernetes_secret.file[0].metadata[0].namespace == "ekai-tls"
-    error_message = "The certificate should be a kubernetes.io/tls secret in ekai-tls."
+    condition     = kubernetes_secret.file[0].type == "kubernetes.io/tls" && kubernetes_secret.file[0].metadata[0].namespace == "ekai-tls-file"
+    error_message = "The certificate should be a kubernetes.io/tls secret in ekai-tls-file."
   }
 
   assert {
@@ -121,8 +121,8 @@ run "key_vault_grants_eso_one_certificate" {
   }
 
   assert {
-    condition     = yamldecode(kubectl_manifest.client_secret_store[0].yaml_body).spec.conditions[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == "ekai-tls"
-    error_message = "Only ekai-tls should be able to use the store holding the client's certificate."
+    condition     = yamldecode(kubectl_manifest.client_secret_store[0].yaml_body).spec.conditions[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == "ekai-tls-kv"
+    error_message = "Only ekai-tls-kv should be able to use the store holding the client's certificate."
   }
 
   assert {

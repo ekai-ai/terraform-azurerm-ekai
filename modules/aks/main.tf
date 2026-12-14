@@ -21,9 +21,11 @@ locals {
   # the system pool, 50% on apps). Classic Azure CNI gives every pod a
   # subnet IP -- AKS's default 30 pods per node, plus the node's own; overlay
   # needs just the node's.
-  max_nodes            = var.system_node_pool_max_count + ceil(var.system_node_pool_max_count * 0.6) + var.app_node_pool_max_count + ceil(var.app_node_pool_max_count * 0.5)
-  subnet_ips_needed    = local.overlay ? local.max_nodes : local.max_nodes * 31
-  subnet_ips_available = pow(2, 32 - tonumber(split("/", var.subnet_prefixes[0])[1])) - 5 # Azure keeps 5 per subnet
+  max_nodes         = var.system_node_pool_max_count + ceil(var.system_node_pool_max_count * 0.6) + var.app_node_pool_max_count + ceil(var.app_node_pool_max_count * 0.5)
+  subnet_ips_needed = local.overlay ? local.max_nodes : local.max_nodes * 31
+  # The first IPv4 range: a dual-stack subnet can list its IPv6 range first.
+  aks_subnet_ipv4      = try([for p in var.subnet_prefixes : p if !strcontains(p, ":")][0], var.subnet_prefixes[0])
+  subnet_ips_available = pow(2, 32 - tonumber(split("/", local.aks_subnet_ipv4)[1])) - 5 # Azure keeps 5 per subnet
 }
 
 # A subnet in the client's VNet: AKS gets its own identity with Network
@@ -186,7 +188,7 @@ resource "azurerm_kubernetes_cluster" "aks" {
     # running fine.
     precondition {
       condition     = !var.byo_vnet || local.subnet_ips_available >= local.subnet_ips_needed
-      error_message = "network.aks_subnet_id (${var.subnet_prefixes[0]}) has ${local.subnet_ips_available} usable addresses, but up to ${local.max_nodes} nodes (autoscaler maximum plus upgrade surge) need ${local.subnet_ips_needed}${local.overlay ? "" : " -- 31 each with classic Azure CNI"}. Use a bigger subnet, lower the node pool maximums${local.overlay ? "" : ", or set network.plugin_mode = \"overlay\""}."
+      error_message = "network.aks_subnet_id (${local.aks_subnet_ipv4}) has ${local.subnet_ips_available} usable addresses, but up to ${local.max_nodes} nodes (autoscaler maximum plus upgrade surge) need ${local.subnet_ips_needed}${local.overlay ? "" : " -- 31 each with classic Azure CNI"}. Use a bigger subnet, lower the node pool maximums${local.overlay ? "" : ", or set network.plugin_mode = \"overlay\""}."
     }
 
     # Overlay gives every node a /24 of the pod range.

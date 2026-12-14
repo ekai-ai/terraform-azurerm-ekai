@@ -13,13 +13,26 @@ azure_name_key() { tr -d ' ' <<<"$1" | tr '[:upper:]' '[:lower:]'; }
 # assign_role <object id> <role> <scope> [<condition>]: gives a service
 # principal a role, retrying for half a minute -- a principal or role
 # definition created moments ago takes a while to show up. An assignment
-# that's already there counts as success (az returns it). Returns 1 if it
-# never succeeds.
+# that's already there counts as success (az returns it, whatever its
+# condition), so one with another condition -- made by an earlier release,
+# before the condition changed -- is replaced first. Returns 1 if it never
+# succeeds.
 assign_role() {
-  local attempt
+  local attempt stale
   local args=(--assignee-object-id "$1" --assignee-principal-type ServicePrincipal --role "$2" --scope "$3")
   if [[ -n "${4:-}" ]]; then
     args+=(--condition "$4" --condition-version "2.0")
+    # Compared without whitespace: Azure may store it reformatted.
+    stale=$(az role assignment list --assignee-object-id "$1" --scope "$3" -o json 2>/dev/null \
+      | jq -r --arg role "$2" --arg scope "$3" --arg cond "$4" '
+          def squash: gsub("\\s"; "");
+          .[] | select(.roleDefinitionName == $role and (.scope | ascii_downcase) == ($scope | ascii_downcase))
+          | select((.condition // "" | squash) != ($cond | squash)) | .id') || stale=""
+    if [[ -n "${stale}" ]]; then
+      # One ID per line; word-splitting them into --ids is the point.
+      # shellcheck disable=SC2086
+      az role assignment delete --ids ${stale} >/dev/null 2>&1 || return 1
+    fi
   fi
   for attempt in 1 2 3 4 5; do
     az role assignment create "${args[@]}" >/dev/null 2>&1 && return 0
@@ -121,7 +134,8 @@ azure_reserved_subnet() {
 # group (network.vnet_id): read the VNet and its subnets, put the AKS nodes
 # and the PostgreSQL server in two of them, and link the database's private
 # DNS zone to it. Nothing that changes or deletes anything in the VNet. One
-# custom role per env -- role names are unique per Entra tenant.
+# custom role per env, named after env_name -- role names are unique per
+# Entra tenant.
 network_join_role_name() { echo "Ekai network join (${1})"; }
 NETWORK_JOIN_ROLE_ACTIONS='[
   "Microsoft.Network/virtualNetworks/read",

@@ -102,6 +102,10 @@ echo
 SUBSCRIPTION_ID=$(cfg_get subscription_id)
 REGION=$(cfg_get region)
 RESOURCE_GROUP_NAME=$(cfg_get resource_group_name)
+# The custom roles are named after env_name, not the settings file: role
+# names are unique across the whole Entra tenant, and env_name is already
+# unique enough to name the env's global state storage account.
+ENV_NAME=$(cfg_get env_name)
 DNS_ZONE=$(cfg_get dns_zone)
 TLS_SOURCE=$(cfg_get tls.source)
 
@@ -294,7 +298,7 @@ fi
 # Captured once here, reused below for the Key Vault purge role grant when
 # purge_vault_on_destroy = true.
 SP_OBJECT_ID=$(az ad sp show --id "${APP_ID}" --query id -o tsv)
-DEPLOYER_ROLE_NAME=$(deployer_role_name "${ENV}")
+DEPLOYER_ROLE_NAME=$(deployer_role_name "${ENV_NAME}")
 
 if cfg_bool shared_resource_group; then
   DEPLOYER_ROLE_FILE="${OUT_DIR}/${ENV}-deployer-role.json"
@@ -385,7 +389,7 @@ if [[ -n "${VNET_ID}" ]]; then
     echo "==> network.vnet_id is in ${RESOURCE_GROUP_NAME} -- ${SP_NAME}'s role there covers it."
   else
     AKS_SUBNET_ID=$(cfg_get network.aks_subnet_id)
-    NETWORK_ROLE_NAME=$(network_join_role_name "${ENV}")
+    NETWORK_ROLE_NAME=$(network_join_role_name "${ENV_NAME}")
     NETWORK_ROLE_FILE="${OUT_DIR}/${ENV}-network-join-role.json"
     SUBNET_RBAC_CONDITION=$(rbac_admin_condition "${NETWORK_CONTRIBUTOR_ROLE_ID}")
     custom_role_json "${NETWORK_ROLE_NAME}" "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}" \
@@ -418,7 +422,10 @@ fi
 # Grants an earlier run made for settings that have changed since (another
 # certificate source, another VNet, a group no longer shared) would otherwise
 # outlive their use: a leftover one on a Key Vault certificate still lets the
-# SP give itself read access to that certificate's private key.
+# SP give itself read access to that certificate's private key. They're
+# swept only after the root apply: until then Terraform may still need them
+# to remove what it assigned with them (ESO's access to the old certificate,
+# AKS's on the old subnet).
 KEEP_RBAC_SCOPES=""
 KEEP_JOIN_SCOPE=""
 if [[ "${TLS_SOURCE}" == "key_vault" ]]; then
@@ -430,9 +437,6 @@ if [[ -n "${VNET_ID}" && "$(azure_name_key "${VNET_RG}")" != "$(azure_name_key "
 fi
 if cfg_bool shared_resource_group; then
   KEEP_RBAC_SCOPES+="${RG_ID}"$'\n'
-fi
-if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV}")" "${KEEP_RBAC_SCOPES}" "${KEEP_JOIN_SCOPE}"; then
-  echo "⚠ Couldn't check ${SP_NAME} for grants an earlier run made outside ${RESOURCE_GROUP_NAME}; nothing was removed."
 fi
 
 # Key Vault purge role -- only when purge_vault_on_destroy = true in this
@@ -533,6 +537,7 @@ export ARM_SUBSCRIPTION_ID="${SUBSCRIPTION_ID}"
 # cluster's kubeconfig into a throwaway file, so your own `az login` and
 # ~/.kube/config stay exactly as they were. Both are removed on every exit
 # path (success, error, Ctrl-C).
+ADMIN_AZURE_CONFIG_DIR="${AZURE_CONFIG_DIR:-${HOME}/.azure}"
 SP_AZURE_CONFIG_DIR=$(mktemp -d)
 TMP_KUBECONFIG=$(mktemp)
 # Saved plans hold secrets in clear text, so they live here too.
@@ -658,6 +663,11 @@ cd "${REPO_ROOT}/examples/self-deploy/root"
 terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV}.tfbackend"
 migrate_kubectl_provider
 plan_and_apply root
+# As your own login, like the grants above: the deployer SP can't remove its
+# own role assignments.
+if ! (export AZURE_CONFIG_DIR="${ADMIN_AZURE_CONFIG_DIR}" && sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV_NAME}")" "${KEEP_RBAC_SCOPES}" "${KEEP_JOIN_SCOPE}"); then
+  echo "⚠ Couldn't check ${SP_NAME} for grants an earlier run made outside ${RESOURCE_GROUP_NAME}; nothing was removed."
+fi
 remove_legacy_minio_settings "$(terraform output -raw key_vault_name)" "$(terraform output -raw secrets_name)"
 
 # ── DNS delegation — only when Terraform just created a NEW DNS zone.
@@ -777,7 +787,8 @@ else
     source "${SCRIPT_DIR}/lib/checks.sh"
     # shellcheck source=lib/tls.sh
     source "${SCRIPT_DIR}/lib/tls.sh"
-    TLS_CHECK_DIR=$(mktemp -d)
+    # Inside PLAN_DIR: it gets the private key, and the EXIT trap removes it.
+    TLS_CHECK_DIR=$(mktemp -d "${PLAN_DIR}/tls.XXXXXX")
     kubectl get secret "${TLS_NAME}" -n "${TLS_NAMESPACE}" -o jsonpath='{.data.tls\.crt}' | openssl base64 -d -A >"${TLS_CHECK_DIR}/tls.crt"
     kubectl get secret "${TLS_NAME}" -n "${TLS_NAMESPACE}" -o jsonpath='{.data.tls\.key}' | openssl base64 -d -A >"${TLS_CHECK_DIR}/tls.key"
     echo "==> Checking the certificate the ingresses will serve:"

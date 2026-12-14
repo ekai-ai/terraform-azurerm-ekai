@@ -71,7 +71,7 @@ output "tls_source" {
 }
 
 output "tls_source_namespace" {
-  description = "Namespace holding the wildcard TLS secret that reflector copies into the app and ArgoCD namespaces: cert-manager for Let's Encrypt, ekai-tls for the client's own certificate."
+  description = "Namespace holding the wildcard TLS secret that reflector copies into the app and ArgoCD namespaces: cert-manager for Let's Encrypt, ekai-tls-kv or ekai-tls-file for the client's own certificate."
   value       = module.platform.tls_source_namespace
 }
 

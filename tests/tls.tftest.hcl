@@ -123,8 +123,8 @@ run "key_vault" {
   }
 
   assert {
-    condition     = output.tls_source == "key_vault" && output.tls_source_namespace == "ekai-tls"
-    error_message = "A Key Vault certificate should be synced into the ekai-tls namespace."
+    condition     = output.tls_source == "key_vault" && output.tls_source_namespace == "ekai-tls-kv"
+    error_message = "A Key Vault certificate should be synced into the ekai-tls-kv namespace."
   }
 }
 
@@ -157,8 +157,8 @@ run "file" {
   }
 
   assert {
-    condition     = output.tls_source == "file" && output.tls_source_namespace == "ekai-tls"
-    error_message = "A file certificate should be written into the ekai-tls namespace."
+    condition     = output.tls_source == "file" && output.tls_source_namespace == "ekai-tls-file"
+    error_message = "A file certificate should be written into the ekai-tls-file namespace."
   }
 }
 

@@ -14,7 +14,7 @@ variable "tls_name" {
 }
 
 variable "namespace" {
-  description = "Namespace the source secret (and, for key_vault, its ExternalSecret) lives in. Reflector copies the secret out of it."
+  description = "Prefix of the namespace the source secret (and, for key_vault, its ExternalSecret) lives in: <namespace>-file or <namespace>-kv, one per source so a switch between them can't collide. Reflector copies the secret out of it."
   type        = string
   default     = "ekai-tls"
 }

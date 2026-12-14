@@ -3,7 +3,7 @@
 # modules/cert-manager when tls.source is "key_vault" or "file".
 #
 # Either way it ends up as one kubernetes.io/tls secret named var.tls_name in
-# var.namespace, annotated for reflector to copy into var.target_namespaces
+# a namespace of its own per source (<var.namespace>-file or -kv), annotated for reflector to copy into var.target_namespaces
 # (the app and ArgoCD namespaces) -- the same shape cert-manager produces for
 # Let's Encrypt, so the ingresses don't care which source is in use. The
 # secret can't be written straight into the app namespace: that namespace is
@@ -21,6 +21,14 @@ locals {
   file      = var.certificate_source == "file"
   key_vault = var.certificate_source == "key_vault"
 
+  # One namespace per source. Both sources write a secret named var.tls_name,
+  # and ESO's is removed by garbage collection some time after its
+  # ExternalSecret: in one shared namespace, switching between file and
+  # key_vault would create the new secret while the old one may still be
+  # there (AlreadyExists). A new namespace name replaces the namespace
+  # instead, old contents first. Reflector moves its copies to the new source.
+  source_namespace = "${var.namespace}-${local.file ? "file" : "kv"}"
+
   reflector_annotations = {
     "reflector.v1.k8s.emberstack.com/reflection-allowed"         = "true"
     "reflector.v1.k8s.emberstack.com/reflection-auto-enabled"    = "true"
@@ -33,7 +41,7 @@ locals {
 
 resource "kubernetes_namespace" "tls" {
   metadata {
-    name = var.namespace
+    name = local.source_namespace
   }
 }
 
@@ -94,7 +102,7 @@ resource "azurerm_role_assignment" "eso_client_certificate" {
   skip_service_principal_aad_check = true
 }
 
-# Only ExternalSecrets in var.namespace can use this store, so no other
+# Only ExternalSecrets in this module's namespace can use this store, so no other
 # workload in the cluster can pull the client's private key through it.
 resource "kubectl_manifest" "client_secret_store" {
   count = local.key_vault ? 1 : 0
@@ -108,7 +116,7 @@ resource "kubectl_manifest" "client_secret_store" {
     spec = {
       conditions = [{
         namespaceSelector = {
-          matchLabels = { "kubernetes.io/metadata.name" = var.namespace }
+          matchLabels = { "kubernetes.io/metadata.name" = kubernetes_namespace.tls.metadata[0].name }
         }
       }]
       provider = {

@@ -149,15 +149,18 @@ ArgoCD's, where the ingresses use it.
   the `cert-manager` namespace, solving DNS-01 on the Azure DNS zone with its
   own managed identity (DNS Zone Contributor on the zone).
 - `key_vault` — `modules/tls_secret` creates an ExternalSecret in the
-  `ekai-tls` namespace that ESO syncs from the client's vault every hour. ESO
+  `ekai-tls-kv` namespace that ESO syncs from the client's vault every hour. ESO
   uses its existing managed identity, granted Key Vault Secrets User on that
   one certificate's secret (a certificate's private key is served from the
   secret of the same name). The ClusterSecretStore for that vault can only be
-  used from `ekai-tls`. The templates handle both of Key Vault's certificate
+  used from `ekai-tls-kv`. The templates handle both of Key Vault's certificate
   content types, PKCS#12 and PEM.
-- `file` — `modules/tls_secret` writes the PEM it's given into the `ekai-tls`
-  namespace. The private key is in Terraform state, like the database
-  password already is.
+- `file` — `modules/tls_secret` writes the PEM it's given into the
+  `ekai-tls-file` namespace. The private key is in Terraform state, like the
+  database password already is.
+- Each source has its own namespace because both write a secret with the same
+  name: switching between them replaces the namespace, so the old secret is
+  gone before the new one is written. Reflector moves its copies over.
 
 The source secret can't be written straight into the app namespace: that
 namespace is created by the cicd apply, after this one. With `key_vault` or

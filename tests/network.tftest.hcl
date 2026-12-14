@@ -703,3 +703,34 @@ run "aks_overlay_pod_cidr_too_small_for_the_nodes" {
 
   expect_failures = [azurerm_kubernetes_cluster.aks]
 }
+
+run "aks_dual_stack_subnet_is_sized_by_its_ipv4_range" {
+  command = plan
+
+  module {
+    source = "./modules/aks"
+  }
+
+  variables {
+    cluster_name               = "ekai-saas-aks-acme"
+    region                     = "northeurope"
+    resource_group_name        = "ekai-saas-acme"
+    env_name                   = "acme"
+    vm_size                    = "Standard_D4s_v5"
+    app_vm_size                = "Standard_D4s_v5"
+    app_node_pool_min_count    = 2
+    app_node_pool_max_count    = 6
+    log_analytics_workspace_id = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.OperationalInsights/workspaces/ekai-acme"
+    cert_manager_enabled       = false
+    subnet_id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
+    subnet_prefixes            = ["fd12:3456:789a::/64", "10.20.0.0/27"]
+    vnet_address_space         = ["10.20.0.0/16"]
+    byo_vnet                   = true
+    network                    = { plugin_mode = "overlay", pod_cidr = "10.244.0.0/16", service_cidr = "10.1.0.0/16", dns_service_ip = "10.1.0.10" }
+  }
+
+  assert {
+    condition     = azurerm_kubernetes_cluster.aks.network_profile[0].network_plugin_mode == "overlay"
+    error_message = "A dual-stack subnet with its IPv6 range first should be sized by its IPv4 range, which is big enough."
+  }
+}

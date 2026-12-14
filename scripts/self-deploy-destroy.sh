@@ -93,6 +93,8 @@ fi
 cfg_load "${ENV}"
 SUBSCRIPTION_ID=$(cfg_get subscription_id)
 RESOURCE_GROUP_NAME=$(cfg_get resource_group_name)
+# self-deploy.sh names its custom roles after env_name (unique in the tenant).
+ENV_NAME=$(cfg_get env_name)
 TLS_SOURCE=$(cfg_get tls.source)
 
 echo "════════════════════════════════════════════════════════════════"
@@ -228,7 +230,7 @@ VNET_ID=$(cfg_get network.vnet_id)
 VNET_RG=$(cut -d/ -f5 <<<"${VNET_ID}")
 if [[ -n "${VNET_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "${VNET_RG}")" != "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
   AKS_SUBNET_ID=$(cfg_get network.aks_subnet_id)
-  NETWORK_ROLE_NAME=$(network_join_role_name "${ENV}")
+  NETWORK_ROLE_NAME=$(network_join_role_name "${ENV_NAME}")
   NETWORK_ROLE_SCOPE="/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}"
   echo
   # A custom role can only be deleted once nothing is assigned it.
@@ -247,7 +249,7 @@ fi
 # Anything else of the same kinds still assigned to the SP comes from an
 # earlier run's settings (another certificate, another VNet).
 if [[ -n "${SP_OBJECT_ID}" ]]; then
-  if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV}")" "$(if cfg_bool shared_resource_group; then echo "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}"; fi)" ""; then
+  if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV_NAME}")" "$(if cfg_bool shared_resource_group; then echo "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}"; fi)" ""; then
     echo "⚠ Couldn't check ${SP_NAME} for grants left from earlier runs."
   fi
 fi
@@ -256,7 +258,7 @@ fi
 # group instead of Owner, and its role-assignment rights there. Removed now,
 # before the SP might be: a deleted SP's assignments would keep the role from
 # being deleted. (A role definition also outlives the group it was made for.)
-DEPLOYER_ROLE_NAME=$(deployer_role_name "${ENV}")
+DEPLOYER_ROLE_NAME=$(deployer_role_name "${ENV_NAME}")
 RG_ID="/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}"
 if [[ -n "${SP_OBJECT_ID}" && -n "$(az role definition list --name "${DEPLOYER_ROLE_NAME}" --scope "${RG_ID}" --query '[0].name' -o tsv 2>/dev/null)" ]]; then
   echo

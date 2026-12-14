@@ -381,7 +381,7 @@ then check `kubectl get certificate <tls_name output> -n cert-manager`.
 
 **Your Key Vault certificate doesn't reach the cluster** (`tls.source =
 "key_vault"`) — `kubectl describe externalsecret <tls_name output> -n
-ekai-tls` says why. Usually the vault's firewall blocks the cluster's
+ekai-tls-kv` says why. Usually the vault's firewall blocks the cluster's
 outbound IP, or the role assignment `self-deploy.sh` created is still taking
 effect (a few minutes; it retries on its own).
 

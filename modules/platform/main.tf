@@ -366,3 +366,15 @@ resource "azurerm_key_vault_secret" "master_non_self_service" {
 
   depends_on = [module.redis, module.neo4j]
 }
+
+# ── ECR mirror copy job (ecr_mirror.enabled only) — see modules/cluster's
+#    "ECR mirror" section for the ACR side ─────────────────────────────────
+module "ecr_mirror" {
+  count           = var.ecr_mirror.enabled ? 1 : 0
+  source          = "../ecr_mirror"
+  subscription_id = var.subscription_id
+  source_registry = var.ecr_mirror.source
+  schedule        = var.ecr_mirror.schedule
+  image_tags      = var.ecr_mirror.image_tags
+  job             = var.ecr_mirror_job
+}

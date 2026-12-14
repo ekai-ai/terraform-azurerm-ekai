@@ -47,7 +47,8 @@ tables below apply to that one firewall, not just the cluster's.
 | `AzureCloud.<region>` (service tag) | UDP 1194, TCP 9000 | Node ↔ control plane tunnel |
 | any (`*`) | UDP 123 | NTP |
 | `quay.io`, `ghcr.io`, `registry.k8s.io`, `docker.io` | HTTPS 443 | Container images for ArgoCD/cert-manager, Reflector/External Secrets/Reloader, nginx-ingress, and Redis/Neo4j respectively |
-| `public.ecr.aws` | HTTPS 443 | The `ekai-saas` Helm chart + every app image |
+| `public.ecr.aws` | HTTPS 443 | The `ekai-saas` Helm chart + every app image (with `ecr_mirror` on: the list of chart versions only) |
+| `<your ACR>.azurecr.io`, `*.blob.core.windows.net` (or `<your ACR>.<region>.data.azurecr.io` with dedicated data endpoints) | HTTPS 443 | The chart and every app image (`ecr_mirror` on only) |
 | `licensing.ekai.ai` | HTTPS 443 | Backend pod's own runtime license checks (not just the installer) |
 | `acme-v02.api.letsencrypt.org` | HTTPS 443 | cert-manager's wildcard cert issuance |
 | `api.github.com` | HTTPS 443 | GitHub code sync |
@@ -82,6 +83,37 @@ inline comment; worth a second look before your first deploy:
 | `resource_group_name` | Resource group everything lives in — created by `scripts/init-state-backend.sh`, not by this script directly |
 | `dns_zone` | Domain this deploys under (`portal.<dns_zone>`, `argocd.<dns_zone>`, ...) |
 | `acme_email` | Email for Let's Encrypt certificate notifications — cert-manager's ACME account registration fails without a real one |
+| `ecr_mirror` | Mirror Ekai's public image registry into your ACR — on by default, see below |
+
+### Image mirror in your ACR
+
+By default the cluster pulls the `ekai-saas` Helm chart and the Ekai app
+images from your own Azure Container Registry (ACR), which mirrors Ekai's
+public registry, `public.ecr.aws/s7m9t1b0`. A job in the cluster copies the
+registry into your ACR, under
+`<your ACR>.azurecr.io/ekai-<env_name>-mirror/`. It runs every 4 hours
+(`schedule`, a cron expression in UTC). Each run copies the `latest` app
+images again (`image_tags`), and every chart version that your ACR does not
+have yet. The ACR fetches the copies itself with `az acr import`. The first
+`self-deploy.sh` run waits for one copy to finish.
+
+ArgoCD then installs the chart from your ACR, and ArgoCD Image Updater, which
+deploys each new `latest` image, watches your ACR. Both sign in with an ACR
+token that can only read the Ekai chart and images. A new Ekai release
+reaches the cluster after the next copy, so up to 4 hours later than
+without the mirror.
+
+To pull directly from `public.ecr.aws` instead, turn the mirror off:
+
+```hcl
+ecr_mirror = {
+  enabled = false
+}
+```
+
+The cluster then needs your ACR (see Network Requirements). It still needs
+`public.ecr.aws`, but only to list the chart versions, and your ACR must be
+able to reach `public.ecr.aws` itself.
 
 Full reference (every variable, every default): [ARCHITECTURE.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/ARCHITECTURE.md),
 `variables.tf` and `cicd/variables.tf`.

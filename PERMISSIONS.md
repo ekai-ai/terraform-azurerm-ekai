@@ -43,7 +43,9 @@ Owner                               # scoped to ONE resource group (this env's)
 
 `Owner`, not `Contributor`, because this repo's own Terraform creates
 `azurerm_role_assignment` resources (Key Vault RBAC, ACR AcrPull, DNS Zone
-Contributor, the ESO/cert-manager managed identities' Key Vault role, ...) —
+Contributor, the ESO/cert-manager managed identities' Key Vault role, the
+`ecr_mirror` copy job's "Container Registry Data Importer and Data Reader"
+role on the ACR, ...) —
 `Contributor` alone cannot create or modify role assignments. No Entra ID
 directory role: ESO's and cert-manager's workload identities are plain
 user-assigned managed identities (`modules/key_vault`, `modules/cluster`),

@@ -313,7 +313,8 @@ when the group itself is deleted.
 **Lost `env/`?** `init-state-backend.sh` (run by `self-deploy.sh`) copies
 the settings file, and a `tls.source = "file"` certificate, into the state
 container under `<env_name>/settings/` on every run. When
-`env/<name>.tfvars(.json)` is missing, `self-deploy-destroy.sh` restores it,
+`env/<name>.tfvars(.json)` is missing, `self-deploy-destroy.sh` asks for the
+`env_name` it was deployed with and restores it,
 the certificate and both backend files from there before continuing. The
 copy is as current as the last `self-deploy.sh` run: re-run it after
 editing the settings by hand.

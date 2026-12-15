@@ -144,11 +144,14 @@ cfg_backup() {
   fi
 }
 
-# cfg_restore <env>: restores the settings, a "file" certificate and the
-# backend files from ekaiterraform<env>. The newest copy wins if the env
-# changed format.
+# cfg_restore <env> [env_name]: restores env/<env>.tfvars(.json), a "file"
+# certificate and the backend files from ekaiterraform<env_name> (env_name
+# defaults to <env>). The newest copy wins if the env changed format. A
+# certificate that can't be put back only warns: the destroy doesn't need it.
 cfg_restore() {
-  local account="ekaiterraform$1" prefix="$1/settings" name file f dest
+  local env_name="${2:-$1}" account prefix name file f dest
+  account="ekaiterraform${env_name}"
+  prefix="${env_name}/settings"
   name=$(_cfg_blob list "${account}" --prefix "${prefix}/settings." \
     --query 'sort_by([], &properties.lastModified)[-1].name' -o tsv) || return 1
   if [[ -z "${name}" ]]; then
@@ -164,9 +167,10 @@ cfg_restore() {
     for f in cert_file key_file; do
       dest=$(cfg_path "tls.${f}")
       [[ -f "${dest}" ]] && continue
-      mkdir -p "$(dirname "${dest}")" || return 1
-      (umask 077 && _cfg_blob download "${account}" --name "${prefix}/tls/${f}" --file "${dest}" >/dev/null) || return 1
+      if ! { mkdir -p "$(dirname "${dest}")" && (umask 077 && _cfg_blob download "${account}" --name "${prefix}/tls/${f}" --file "${dest}" >/dev/null); }; then
+        echo "WARNING: couldn't restore tls.${f} to ${dest}; the destroy doesn't need it." >&2
+      fi
     done
   fi
-  cfg_write_backend "$1" "$(cfg_get resource_group_name)" "${account}" "$1"
+  cfg_write_backend "$1" "$(cfg_get resource_group_name)" "${account}" "$(cfg_get env_name)"
 }

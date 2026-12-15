@@ -43,7 +43,8 @@ cfg_file_for "${ENV}" >/dev/null || SETTINGS_RC=$?
 [[ ${SETTINGS_RC} -eq 2 ]] && exit 1
 if [[ ${SETTINGS_RC} -eq 1 ]]; then
   echo "==> No settings for ${ENV} in env/ -- restoring the copy kept in its state storage account."
-  cfg_restore "${ENV}" || exit 1
+  read -rp "env_name it was deployed with [${ENV}]: " RESTORE_ENV_NAME </dev/tty
+  cfg_restore "${ENV}" "${RESTORE_ENV_NAME:-${ENV}}" || exit 1
   echo "✓ Restored $(basename "${CFG_FILE}") and the backend files."
   echo
 fi

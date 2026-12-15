@@ -20,13 +20,33 @@
 #   if cfg_bool manage_dns_zone; then ...
 # ──────────────────────────────────────────────────────────────────────────────
 
-# Everything the scripts read. One line: older Terraform versions' console
-# doesn't take multi-line input. base64 because console prints strings
-# HCL-escaped ("${" comes out as "$${"), which isn't JSON. key_vault_name and
-# cluster_name are the root module's own derivations (main.tf), with the
-# subscription ID the provider reports -- lowercase -- standing in for the
-# one it reads.
-CFG_EXPR='base64encode(jsonencode({subscription_id = var.subscription_id, region = var.region, env_name = var.env_name, resource_group_name = var.resource_group_name, shared_resource_group = var.shared_resource_group, dns_zone = var.dns_zone, manage_dns_zone = var.manage_dns_zone, cicd_provider = var.cicd_provider, purge_vault_on_destroy = var.purge_vault_on_destroy, acme_email = var.acme_email, tls = var.tls, tls_name = coalesce(var.tls_name, "${var.env_name}-ekai-wildcard-tls"), namespace = var.namespace, argocd_namespace = var.argocd_namespace, argocd_ingress_host = coalesce(var.argocd_ingress_host, "argocd.${var.dns_zone}"), key_vault_name = coalesce(var.key_vault_name, substr("ekai-${var.env_name}-${replace(lower(var.subscription_id), "-", "")}", 0, 24)), cluster_name = coalesce(var.cluster_name, "ekai-saas-aks-${var.env_name}"), network = var.network, vnet_cidr = var.vnet_cidr, system_node_pool_max_count = var.system_node_pool_max_count, app_node_pool_max_count = var.app_node_pool_max_count, enable_ha = var.enable_ha}))'
+# The console expression: every non-sensitive variable in variables.tf, so a
+# new setting is readable without touching this file, plus the names the root
+# module derives when they're left null (main.tf) -- key_vault_name with the
+# subscription ID the provider reports, lowercase, standing in for the one it
+# reads. One line: older Terraform versions' console doesn't take multi-line
+# input. base64 because console prints strings HCL-escaped ("${" comes out as
+# "$${"), which isn't JSON.
+CFG_DERIVED='tls_name = coalesce(var.tls_name, "${var.env_name}-ekai-wildcard-tls"), argocd_ingress_host = coalesce(var.argocd_ingress_host, "argocd.${var.dns_zone}"), key_vault_name = coalesce(var.key_vault_name, substr("ekai-${var.env_name}-${replace(lower(var.subscription_id), "-", "")}", 0, 24)), cluster_name = coalesce(var.cluster_name, "ekai-saas-aks-${var.env_name}")'
+
+cfg_expr() {
+  local fields
+  fields=$(awk '
+    /^variable "/ { n = $2; gsub(/"/, "", n); names[++c] = n; next }
+    /^[ \t]*sensitive[ \t]*=[ \t]*true/ { sens[c] = 1 }
+    END { for (i = 1; i <= c; i++) if (!sens[i]) { printf "%s%s = var.%s", sep, names[i], names[i]; sep = ", " } }
+  ' "$1")
+  echo "base64encode(jsonencode(merge({${fields}}, {${CFG_DERIVED}})))"
+}
+
+# The variables without a default, for the "missing setting" error.
+cfg_required() {
+  awk '
+    /^variable "/ { n = $2; gsub(/"/, "", n); names[++c] = n; next }
+    /^[ \t]*default[ \t]*=/ { def[c] = 1 }
+    END { for (i = 1; i <= c; i++) if (!def[i]) { printf "%s%s", sep, names[i]; sep = ", " } }
+  ' "$1"
+}
 
 # Prints the settings file for an env. Exit 1: there isn't one. Exit 2: there
 # are two, and Terraform reads only the one it's given.
@@ -62,7 +82,7 @@ cfg_load() {
   # Both streams come back through the pipe, not a file: through snap's
   # terraform wrapper, stderr redirected to a file arrives empty, and a
   # failed validation would pass unnoticed.
-  out=$(cd "${tmp}" && TF_INPUT=0 terraform console -no-color -var-file="${CFG_FILE}" <<<"${CFG_EXPR}" 2>&1) || true
+  out=$(cd "${tmp}" && TF_INPUT=0 terraform console -no-color -var-file="${CFG_FILE}" <<<"$(cfg_expr "${tmp}/variables.tf")" 2>&1) || true
   b64=$(grep -E '^"[A-Za-z0-9+/=]+"$' <<<"${out}" | tail -1 | tr -d '"' || true)
   if [[ -z "${b64}" ]] || grep -q '^Error:' <<<"${out}"; then
     echo "ERROR: couldn't read the settings in ${CFG_FILE}:" >&2
@@ -70,7 +90,7 @@ cfg_load() {
       # The errors only, not the warnings or the value printed after them.
       awk '/^Error:/ {p = 1} /^Warning:/ || /^"[A-Za-z0-9+\/=]+"$/ {p = 0} p' <<<"${out}" >&2
     else
-      echo "  a required setting is missing (subscription_id, region, env_name, resource_group_name and dns_zone have no default)." >&2
+      echo "  a required setting is missing. These have no default: $(cfg_required "${tmp}/variables.tf")" >&2
     fi
     rm -rf "${tmp:?}"
     exit 1

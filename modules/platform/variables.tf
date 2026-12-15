@@ -4,24 +4,29 @@ variable "subscription_id" {
 }
 
 variable "env_name" {
-  type = string
+  description = "Environment slug (e.g. client1, qa, prod). Used in resource names and tags."
+  type        = string
 }
 
 variable "resource_group_name" {
-  type = string
+  description = "Pre-existing resource group (created out-of-band by scripts/init-state-backend.sh)."
+  type        = string
 }
 
 # --- Key Vault ---
 variable "key_vault_id" {
-  type = string
+  description = "ID of the Key Vault holding the master secret."
+  type        = string
 }
 
 variable "key_vault_name" {
-  type = string
+  description = "Name of the Key Vault holding the master secret."
+  type        = string
 }
 
 variable "tenant_id" {
-  type = string
+  description = "Entra tenant ID ESO uses to authenticate to Key Vault."
+  type        = string
 }
 
 variable "eso_app_client_id" {
@@ -42,21 +47,25 @@ variable "cert_manager_uami_client_id" {
 
 # --- PostgreSQL ---
 variable "postgres_fqdn" {
-  type = string
+  description = "PostgreSQL server FQDN, written into DATABASE_URL in the master secret."
+  type        = string
 }
 
 variable "backend_db_username" {
-  type      = string
-  sensitive = true
+  description = "Backend database user, written into DATABASE_URL in the master secret."
+  type        = string
+  sensitive   = true
 }
 
 variable "backend_db_password" {
-  type      = string
-  sensitive = true
+  description = "Backend database password, written into DATABASE_URL in the master secret."
+  type        = string
+  sensitive   = true
 }
 
 variable "backend_db_name" {
-  type = string
+  description = "Backend database name, written into DATABASE_URL in the master secret."
+  type        = string
 }
 
 variable "secrets_name" {
@@ -65,8 +74,9 @@ variable "secrets_name" {
 }
 
 variable "cicd_provider" {
-  type    = string
-  default = "none"
+  description = "CI/CD provider: \"none\" (self-service: Terraform generates the master secret and DB credentials) or \"github_actions\" (reads the client's pre-seeded master Key Vault secret)."
+  type        = string
+  default     = "none"
   validation {
     condition     = contains(["github_actions", "none"], var.cicd_provider)
     error_message = "cicd_provider must be 'github_actions' or 'none'."
@@ -80,8 +90,9 @@ variable "namespace" {
 
 # --- ArgoCD ---
 variable "argocd_namespace" {
-  type    = string
-  default = "argocd"
+  description = "Kubernetes namespace ArgoCD is installed in."
+  type        = string
+  default     = "argocd"
 }
 
 variable "argocd_admin_password_hashed" {
@@ -92,16 +103,19 @@ variable "argocd_admin_password_hashed" {
 }
 
 variable "argocd_ingress_host" {
-  type = string
+  description = "Hostname for the ArgoCD ingress / the ArgoCD Terraform provider's connection target."
+  type        = string
 }
 
 # --- DNS / TLS ---
 variable "dns_zone" {
-  type = string
+  description = "DNS zone for this env (e.g. client1.ekai.ai)."
+  type        = string
 }
 
 variable "tls_name" {
-  type = string
+  description = "Name of the Kubernetes Secret holding the wildcard TLS certificate, which reflector copies into the app and ArgoCD namespaces."
+  type        = string
 }
 
 variable "tls" {
@@ -137,15 +151,15 @@ variable "cluster_issuer_name" {
 
 # --- Redis ---
 variable "redis_namespace" {
-  type    = string
-  default = "redis"
+  description = "Kubernetes namespace Redis is installed in."
+  type        = string
+  default     = "redis"
 }
 
 variable "redis_chart_version" {
-  # 24.1.0+ bundles RediSearch/RedisJSON in Bitnami's own image; see
-  # modules/redis/main.tf.
-  type    = string
-  default = "24.1.0"
+  description = "Bitnami Redis Helm chart version. 24.1.0+ bundles the RediSearch/RedisJSON modules in Bitnami's own image (see modules/redis)."
+  type        = string
+  default     = "24.1.0"
 }
 
 variable "reloader_chart_version" {
@@ -172,44 +186,52 @@ variable "charts" {
 }
 
 variable "redis_replica_count" {
-  type    = number
-  default = 3
+  description = "Number of Redis read replicas alongside the master."
+  type        = number
+  default     = 3
 }
 
 variable "redis_persistence_size" {
-  type    = string
-  default = "8Gi"
+  description = "Size of each Redis persistent volume (e.g. 8Gi)."
+  type        = string
+  default     = "8Gi"
 }
 
 variable "redis_storage_class" {
-  type    = string
-  default = "managed-premium"
+  description = "StorageClass for the Redis persistent volumes."
+  type        = string
+  default     = "managed-premium"
 }
 
 variable "redis_metrics_enabled" {
-  type    = bool
-  default = false
+  description = "Enable the Redis chart's Prometheus metrics exporter."
+  type        = bool
+  default     = false
 }
 
 variable "redis_network_policy_enabled" {
-  type    = bool
-  default = true
+  description = "Create the Redis chart's NetworkPolicy."
+  type        = bool
+  default     = true
 }
 
 # --- Neo4j ---
 variable "neo4j_namespace" {
-  type    = string
-  default = "neo4j"
+  description = "Kubernetes namespace Neo4j is installed in."
+  type        = string
+  default     = "neo4j"
 }
 
 variable "neo4j_chart_version" {
-  type    = string
-  default = "5.26.0"
+  description = "Neo4j Helm chart version."
+  type        = string
+  default     = "5.26.0"
 }
 
 variable "neo4j_storage_size" {
-  type    = string
-  default = "20Gi"
+  description = "Size of the Neo4j data volume (e.g. 20Gi)."
+  type        = string
+  default     = "20Gi"
 }
 
 variable "neo4j_storage_class" {
@@ -219,23 +241,27 @@ variable "neo4j_storage_class" {
 }
 
 variable "neo4j_memory_request" {
-  type    = string
-  default = "2Gi"
+  description = "Memory request for the Neo4j pod (e.g. 2Gi)."
+  type        = string
+  default     = "2Gi"
 }
 
 variable "neo4j_memory_limit" {
-  type    = string
-  default = "4Gi"
+  description = "Memory limit for the Neo4j pod (e.g. 4Gi)."
+  type        = string
+  default     = "4Gi"
 }
 
 variable "neo4j_cpu_request" {
-  type    = string
-  default = "500m"
+  description = "CPU request for the Neo4j pod (e.g. 500m)."
+  type        = string
+  default     = "500m"
 }
 
 variable "neo4j_cpu_limit" {
-  type    = string
-  default = "2"
+  description = "CPU limit for the Neo4j pod (cores, e.g. 2)."
+  type        = string
+  default     = "2"
 }
 
 variable "secret_value_overrides" {
@@ -245,6 +271,7 @@ variable "secret_value_overrides" {
 }
 
 variable "tags" {
-  type    = map(string)
-  default = {}
+  description = "Common tags. Layer-specific tags are merged on top."
+  type        = map(string)
+  default     = {}
 }

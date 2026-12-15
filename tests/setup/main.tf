@@ -12,12 +12,14 @@ terraform {
 }
 
 variable "dns_names" {
-  type = list(string)
+  description = "DNS names the self-signed test certificate covers; the first is its common name."
+  type        = list(string)
 }
 
 variable "validity_period_hours" {
-  type    = number
-  default = 8760
+  description = "Validity of the test certificate in hours."
+  type        = number
+  default     = 8760
 }
 
 resource "tls_private_key" "test" {

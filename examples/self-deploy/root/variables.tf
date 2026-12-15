@@ -193,28 +193,33 @@ variable "manage_dns_zone" {
 # --- cluster (VNet, AKS, PostgreSQL, Key Vault, ACR) ---
 
 variable "vnet_cidr" {
-  type    = string
-  default = "10.0.0.0/16"
+  description = "Address space of the VNet created when network.vnet_id is unset (CIDR)."
+  type        = string
+  default     = "10.0.0.0/16"
 }
 
 variable "pub_sub_1_a_cidr" {
-  type    = string
-  default = "10.0.1.0/24"
+  description = "Public subnet of the created VNet (CIDR). Unused with network.vnet_id."
+  type        = string
+  default     = "10.0.1.0/24"
 }
 
 variable "pri_sub_1_cidr" {
-  type    = string
-  default = "10.0.4.0/22"
+  description = "AKS node subnet of the created VNet (CIDR). Unused with network.vnet_id."
+  type        = string
+  default     = "10.0.4.0/22"
 }
 
 variable "pri_sub_2_cidr" {
-  type    = string
-  default = "10.0.8.0/22"
+  description = "PostgreSQL subnet of the created VNet, delegated to Flexible Server (CIDR). Unused with network.vnet_id."
+  type        = string
+  default     = "10.0.8.0/22"
 }
 
 variable "pri_sub_3_cidr" {
-  type    = string
-  default = "10.0.16.0/22"
+  description = "Spare private subnet of the created VNet (CIDR). Unused with network.vnet_id."
+  type        = string
+  default     = "10.0.16.0/22"
 }
 
 variable "network" {
@@ -362,13 +367,15 @@ variable "vm_size" {
 }
 
 variable "system_node_pool_min_count" {
-  type    = number
-  default = 1
+  description = "Min nodes for the system pool (critical kube-system addons only)."
+  type        = number
+  default     = 1
 }
 
 variable "system_node_pool_max_count" {
-  type    = number
-  default = 3
+  description = "Max nodes for the system pool."
+  type        = number
+  default     = 3
 }
 
 variable "app_vm_size" {
@@ -378,13 +385,15 @@ variable "app_vm_size" {
 }
 
 variable "app_node_pool_min_count" {
-  type    = number
-  default = 2
+  description = "Min nodes for the app pool."
+  type        = number
+  default     = 2
 }
 
 variable "app_node_pool_max_count" {
-  type    = number
-  default = 6
+  description = "Max nodes for the app pool."
+  type        = number
+  default     = 6
 }
 
 variable "log_analytics_workspace_name" {
@@ -394,20 +403,21 @@ variable "log_analytics_workspace_name" {
 }
 
 variable "postgresql_version" {
-  type    = string
-  default = "15"
+  description = "PostgreSQL Flexible Server major version (e.g. 15)."
+  type        = string
+  default     = "15"
 }
 
 variable "postgres_flexible_server_sku_name" {
-  # General Purpose: Burstable doesn't support HA, and enable_ha defaults to
-  # true. Use Burstable only together with enable_ha = false.
-  type    = string
-  default = "GP_Standard_D2s_v3"
+  description = "PostgreSQL Flexible Server SKU. Burstable doesn't support HA, so use it only with enable_ha = false."
+  type        = string
+  default     = "GP_Standard_D2s_v3"
 }
 
 variable "postgres_flexible_server_storage_mb" {
-  type    = number
-  default = 65536
+  description = "PostgreSQL Flexible Server storage size in MB."
+  type        = number
+  default     = 65536
 }
 
 variable "enable_ha" {
@@ -423,20 +433,23 @@ variable "geo_redundant_backup_enabled" {
 }
 
 variable "create_acr" {
-  type    = bool
-  default = true
+  description = "When true, creates a new ACR and grants AcrPull to the AKS kubelet. When false, uses the existing registry specified by existing_acr_name — no new registry is created."
+  type        = bool
+  default     = true
 }
 
 variable "existing_acr_name" {
-  type    = string
-  default = null
+  description = "Required when create_acr = false. Name of the existing ACR to use (must be in the same resource group)."
+  type        = string
+  default     = null
 }
 
 # --- platform (nginx-ingress, cert-manager, ESO, ArgoCD, Redis, Neo4j) ---
 
 variable "argocd_namespace" {
-  type    = string
-  default = "argocd"
+  description = "Kubernetes namespace ArgoCD is installed in."
+  type        = string
+  default     = "argocd"
 }
 
 variable "argocd_admin_password_hashed" {
@@ -482,20 +495,21 @@ variable "charts" {
 }
 
 variable "redis_namespace" {
-  type    = string
-  default = "redis"
+  description = "Kubernetes namespace Redis is installed in."
+  type        = string
+  default     = "redis"
 }
 
 variable "redis_chart_version" {
-  # Swapping in the redis-stack-server image under Bitnami's chart silently
-  # drops the RediSearch/RedisJSON modules (see modules/redis).
-  type    = string
-  default = "24.1.0"
+  description = "Bitnami Redis Helm chart version. 24.1.0+ bundles the RediSearch/RedisJSON modules in Bitnami's own image (see modules/redis)."
+  type        = string
+  default     = "24.1.0"
 }
 
 variable "reloader_chart_version" {
-  type    = string
-  default = "1.2.0"
+  description = "Stakater Reloader Helm chart version — auto-restarts pods when K8s Secrets change"
+  type        = string
+  default     = "1.2.0"
 }
 
 variable "eso_chart_version" {
@@ -505,44 +519,52 @@ variable "eso_chart_version" {
 }
 
 variable "redis_replica_count" {
-  type    = number
-  default = 3
+  description = "Number of Redis read replicas alongside the master."
+  type        = number
+  default     = 3
 }
 
 variable "redis_persistence_size" {
-  type    = string
-  default = "8Gi"
+  description = "Size of each Redis persistent volume (e.g. 8Gi)."
+  type        = string
+  default     = "8Gi"
 }
 
 variable "redis_storage_class" {
-  type    = string
-  default = "managed-premium"
+  description = "StorageClass for the Redis persistent volumes."
+  type        = string
+  default     = "managed-premium"
 }
 
 variable "redis_metrics_enabled" {
-  type    = bool
-  default = false
+  description = "Enable the Redis chart's Prometheus metrics exporter."
+  type        = bool
+  default     = false
 }
 
 variable "redis_network_policy_enabled" {
-  type    = bool
-  default = true
+  description = "Create the Redis chart's NetworkPolicy."
+  type        = bool
+  default     = true
 }
 
 # --- Neo4j ---
 variable "neo4j_namespace" {
-  type    = string
-  default = "neo4j"
+  description = "Kubernetes namespace Neo4j is installed in."
+  type        = string
+  default     = "neo4j"
 }
 
 variable "neo4j_chart_version" {
-  type    = string
-  default = "5.26.0"
+  description = "Neo4j Helm chart version."
+  type        = string
+  default     = "5.26.0"
 }
 
 variable "neo4j_storage_size" {
-  type    = string
-  default = "20Gi"
+  description = "Size of the Neo4j data volume (e.g. 20Gi)."
+  type        = string
+  default     = "20Gi"
 }
 
 variable "neo4j_storage_class" {
@@ -552,23 +574,27 @@ variable "neo4j_storage_class" {
 }
 
 variable "neo4j_memory_request" {
-  type    = string
-  default = "2Gi"
+  description = "Memory request for the Neo4j pod (e.g. 2Gi)."
+  type        = string
+  default     = "2Gi"
 }
 
 variable "neo4j_memory_limit" {
-  type    = string
-  default = "4Gi"
+  description = "Memory limit for the Neo4j pod (e.g. 4Gi)."
+  type        = string
+  default     = "4Gi"
 }
 
 variable "neo4j_cpu_request" {
-  type    = string
-  default = "500m"
+  description = "CPU request for the Neo4j pod (e.g. 500m)."
+  type        = string
+  default     = "500m"
 }
 
 variable "neo4j_cpu_limit" {
-  type    = string
-  default = "2"
+  description = "CPU limit for the Neo4j pod (cores, e.g. 2)."
+  type        = string
+  default     = "2"
 }
 
 variable "secret_value_overrides" {

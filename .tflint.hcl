@@ -16,3 +16,11 @@ plugin "azurerm" {
 rule "azurerm_resources_missing_prevent_destroy" {
   enabled = false
 }
+
+rule "terraform_documented_variables" {
+  enabled = true
+}
+
+rule "terraform_unused_declarations" {
+  enabled = true
+}

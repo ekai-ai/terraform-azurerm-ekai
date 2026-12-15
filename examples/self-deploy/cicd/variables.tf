@@ -3,23 +3,28 @@
 # again because this is a separate config fed by the same settings file.
 
 variable "subscription_id" {
-  type = string
+  description = "Azure subscription ID. Same subscription for every submodule."
+  type        = string
 }
 
 variable "region" {
-  type = string
+  description = "Azure region (e.g. northeurope). Must match the resource group's region."
+  type        = string
 }
 
 variable "env_name" {
-  type = string
+  description = "Environment slug (e.g. client1, qa, prod). Used in resource names and tags."
+  type        = string
 }
 
 variable "resource_group_name" {
-  type = string
+  description = "Pre-existing resource group (created out-of-band by scripts/init-state-backend.sh)."
+  type        = string
 }
 
 variable "dns_zone" {
-  type = string
+  description = "DNS zone for this env (e.g. client1.ekai.ai)."
+  type        = string
 }
 
 variable "secrets_name" {
@@ -29,8 +34,9 @@ variable "secrets_name" {
 }
 
 variable "namespace" {
-  type    = string
-  default = "ekai-saas"
+  description = "K8s namespace where app workloads run."
+  type        = string
+  default     = "ekai-saas"
 }
 
 variable "tls_name" {
@@ -40,8 +46,9 @@ variable "tls_name" {
 }
 
 variable "cicd_provider" {
-  type    = string
-  default = "none"
+  description = "CI/CD provider: \"none\" (self-service: Terraform generates the master secret and DB credentials) or \"github_actions\" (reads the client's pre-seeded master Key Vault secret)."
+  type        = string
+  default     = "none"
   validation {
     condition     = contains(["github_actions", "none"], var.cicd_provider)
     error_message = "cicd_provider must be 'github_actions' or 'none'."
@@ -49,33 +56,39 @@ variable "cicd_provider" {
 }
 
 variable "tags" {
-  type    = map(string)
-  default = {}
+  description = "Common tags. Layer-specific tags are merged on top."
+  type        = map(string)
+  default     = {}
 }
 
 # --- cicd_provider = "github_actions" only ---
 
 variable "github_owner" {
-  type    = string
-  default = ""
+  description = "GitHub org/user that owns the application and manifests repositories (github_actions only)."
+  type        = string
+  default     = ""
 }
 
 variable "manifests_reponame" {
-  type    = string
-  default = "deployment-files"
+  description = "Name of the Kubernetes manifests repository (github_actions only)."
+  type        = string
+  default     = "deployment-files"
 }
 
 variable "manifests_branch" {
-  type    = string
-  default = ""
+  description = "Branch of the manifests repository that ArgoCD syncs from and workflows commit image updates to (github_actions only)."
+  type        = string
+  default     = ""
 }
 
 variable "manifests_path" {
-  type    = string
-  default = "manifest-files"
+  description = "Path inside the manifests repo where service YAMLs live (github_actions only)."
+  type        = string
+  default     = "manifest-files"
 }
 
 variable "cd_repos" {
+  description = "Application repos to generate GitHub Actions CD workflows, ACR auth secrets and federated Entra credentials for (github_actions only)."
   type = list(object({
     name            = string
     reponame        = string
@@ -88,6 +101,7 @@ variable "cd_repos" {
 }
 
 variable "registries" {
+  description = "Container registries the CD workflows push images to (github_actions only). DockerHub and AWS ECR only get GitHub secrets."
   type = object({
     azure = object({ enabled = bool })
     dockerhub = object({
@@ -108,27 +122,31 @@ variable "registries" {
 }
 
 variable "dockerhub_username" {
-  type      = string
-  default   = ""
-  sensitive = true
+  description = "DockerHub username for `docker login` (only used when registries.dockerhub.enabled)."
+  type        = string
+  default     = ""
+  sensitive   = true
 }
 
 variable "dockerhub_token" {
-  type      = string
-  default   = ""
-  sensitive = true
+  description = "DockerHub access token (only used when registries.dockerhub.enabled)."
+  type        = string
+  default     = ""
+  sensitive   = true
 }
 
 variable "aws_ecr_access_key_id" {
-  type      = string
-  default   = ""
-  sensitive = true
+  description = "AWS access key ID used by the workflow to authenticate to ECR (only used when registries.aws_ecr.enabled)."
+  type        = string
+  default     = ""
+  sensitive   = true
 }
 
 variable "aws_ecr_secret_access_key" {
-  type      = string
-  default   = ""
-  sensitive = true
+  description = "AWS secret access key used by the workflow to authenticate to ECR (only used when registries.aws_ecr.enabled)."
+  type        = string
+  default     = ""
+  sensitive   = true
 }
 
 # --- cicd_provider = "none" (self-service) only ---
@@ -166,21 +184,25 @@ variable "helm_chart_repo_url" {
 }
 
 variable "helm_chart_version" {
-  type    = string
-  default = "*"
+  description = "Chart version to deploy (cicd_provider = \"none\" only). Defaults to \"*\" — ArgoCD always tracks and auto-syncs whatever version is latest in the Helm repo. Set an exact version to pin instead."
+  type        = string
+  default     = "*"
 }
 
 variable "image_tag" {
-  type    = string
-  default = "latest"
+  description = "Application image tag to deploy (cicd_provider = \"none\" only) — passed through as the ekai-saas chart's imageTag."
+  type        = string
+  default     = "latest"
 }
 
 variable "ingress_class_name" {
-  type    = string
-  default = "nginx"
+  description = "IngressClass of the app's ingress."
+  type        = string
+  default     = "nginx"
 }
 
 variable "shared_service_account_name" {
-  type    = string
-  default = "ekai-app-sa"
+  description = "ServiceAccount every service runs as (cicd_provider = \"none\" only). Must match the ekai-saas Helm chart's serviceAccountName value."
+  type        = string
+  default     = "ekai-app-sa"
 }

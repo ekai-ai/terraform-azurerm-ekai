@@ -16,28 +16,33 @@ variable "resource_group_name" {
 
 # --- Networking ---
 variable "vnet_cidr" {
-  type    = string
-  default = "10.0.0.0/16"
+  description = "Address space of the VNet created when network.vnet_id is unset (CIDR)."
+  type        = string
+  default     = "10.0.0.0/16"
 }
 
 variable "pub_sub_1_a_cidr" {
-  type    = string
-  default = "10.0.1.0/24"
+  description = "Public subnet of the created VNet (CIDR). Unused with network.vnet_id."
+  type        = string
+  default     = "10.0.1.0/24"
 }
 
 variable "pri_sub_1_cidr" {
-  type    = string
-  default = "10.0.4.0/22"
+  description = "AKS node subnet of the created VNet (CIDR). Unused with network.vnet_id."
+  type        = string
+  default     = "10.0.4.0/22"
 }
 
 variable "pri_sub_2_cidr" {
-  type    = string
-  default = "10.0.8.0/22"
+  description = "PostgreSQL subnet of the created VNet, delegated to Flexible Server (CIDR). Unused with network.vnet_id."
+  type        = string
+  default     = "10.0.8.0/22"
 }
 
 variable "pri_sub_3_cidr" {
-  type    = string
-  default = "10.0.16.0/22"
+  description = "Spare private subnet of the created VNet (CIDR). Unused with network.vnet_id."
+  type        = string
+  default     = "10.0.16.0/22"
 }
 
 variable "network" {
@@ -58,7 +63,8 @@ variable "network" {
 
 # --- AKS ---
 variable "cluster_name" {
-  type = string
+  description = "AKS cluster name."
+  type        = string
 }
 
 variable "cluster_version" {
@@ -80,7 +86,8 @@ variable "zones" {
 }
 
 variable "vm_size" {
-  type = string
+  description = "VM SKU for the system node pool."
+  type        = string
 }
 
 variable "system_node_pool_min_count" {
@@ -112,30 +119,36 @@ variable "app_node_pool_max_count" {
 
 # --- Observability ---
 variable "log_analytics_workspace_name" {
-  type = string
+  description = "Log Analytics workspace for AKS monitoring."
+  type        = string
 }
 
 # --- PostgreSQL ---
 variable "postgresql_version" {
-  type = string
+  description = "PostgreSQL Flexible Server major version (e.g. 15)."
+  type        = string
 }
 
 variable "postgres_flexible_server_sku_name" {
-  type = string
+  description = "PostgreSQL Flexible Server SKU. Burstable doesn't support HA, so use it only with enable_ha = false."
+  type        = string
 }
 
 variable "postgres_flexible_server_storage_mb" {
-  type = number
+  description = "PostgreSQL Flexible Server storage size in MB."
+  type        = number
 }
 
 variable "enable_ha" {
-  type    = bool
-  default = true
+  description = "Enable PostgreSQL zone-redundant HA (standby in a different availability zone). Requires a General Purpose/Memory Optimized SKU."
+  type        = bool
+  default     = true
 }
 
 variable "geo_redundant_backup_enabled" {
-  type    = bool
-  default = true
+  description = "Copy PostgreSQL backups to the paired region. Roughly doubles backup storage cost."
+  type        = bool
+  default     = true
 }
 
 # --- Key Vault ---
@@ -155,11 +168,10 @@ variable "rbac_principal_ids" {
   description = "Extra objectIds (additional admins) granted Key Vault Secrets Officer on top of the deploying caller, which always gets it."
 }
 
-# "none" (self-service) generates the DB credentials instead of reading them
-# from a pre-seeded Key Vault secret.
 variable "cicd_provider" {
-  type    = string
-  default = "none"
+  description = "CI/CD provider: \"none\" (self-service: Terraform generates the master secret and DB credentials) or \"github_actions\" (reads the client's pre-seeded master Key Vault secret)."
+  type        = string
+  default     = "none"
   validation {
     condition     = contains(["github_actions", "none"], var.cicd_provider)
     error_message = "cicd_provider must be 'github_actions' or 'none'."

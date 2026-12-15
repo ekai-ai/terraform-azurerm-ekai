@@ -1,7 +1,4 @@
-# Installs from v0.1.x created cert-manager's identity, its federated
-# credential and its DNS Zone Contributor assignment without count. Without
-# these, adding count would make Terraform destroy and recreate all three.
-# Safe to delete once every install has applied a version with them.
+# v0.1.x installs created these without count; keeps them from being recreated.
 moved {
   from = azurerm_user_assigned_identity.cert_manager_uami
   to   = azurerm_user_assigned_identity.cert_manager_uami[0]

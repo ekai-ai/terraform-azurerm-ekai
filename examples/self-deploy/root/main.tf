@@ -1,36 +1,12 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# examples/self-deploy/root — the actual state-holding root config for the
-# "infra" module (../../.. = the repo root — bootstrap+cluster+platform,
-# combined into one apply). This is what scripts/self-deploy.sh runs
-# `terraform init`/`apply` against; the repo root itself is a pure module now
-# (no backend block — see ../../../providers.tf) and cannot be applied
-# directly.
-#
-# required_providers here matches ../../../providers.tf's exactly — the repo
-# root module already declares (and configures) these providers internally,
-# but re-declaring the same versions at the true root pins them at the entry
-# point too, which is what actually determines what `terraform init`
-# installs and locks in .terraform.lock.hcl.
-# ──────────────────────────────────────────────────────────────────────────────
+# Root config that self-deploy.sh applies for the repo-root module. Provider
+# versions repeat ../../../providers.tf so init locks them at the entry point.
 
 terraform {
-  # 1.9+ for the repo root's variable validations that check one variable
-  # against another (and 1.7+ for for_each on the import block below); below
-  # 2.0, so a new major version can't change behaviour unnoticed.
+  # 1.9+ for cross-variable validations (and 1.7+ for for_each on import).
   required_version = "~> 1.9"
 
-  # Partial backend config — provide per-environment via -backend-config flag.
-  # Example:
-  #   terraform init -backend-config=../../../env/backend-<env>.tfbackend
-  #
-  # The storage account + container MUST exist before terraform init can
-  # succeed. Create them first with: scripts/init-state-backend.sh <env>
-  # (from the repo root — it writes backend files into env/, not here).
-  #
-  # This is one of TWO separate states in this repo — this one holds
-  # bootstrap+cluster+platform ("combined"); examples/self-deploy/cicd/ holds
-  # its own, reading this state's outputs via `data "terraform_remote_state"`
-  # (inside the cicd module itself).
+  # Partial config: terraform init -backend-config=../../../env/backend-<env>.tfbackend
+  # after scripts/init-state-backend.sh <env> has created the storage.
   backend "azurerm" {}
 
   required_providers {
@@ -155,14 +131,10 @@ module "infra" {
   secret_value_overrides       = var.secret_value_overrides
 }
 
-# Non-self-service only (cicd_provider != "none"): the client seeds the master
-# Key Vault secret before the first full apply (see modules/cluster's file
-# header), so module.infra has to adopt it instead of creating it. for_each is
-# empty for self-service, so nothing is imported there.
-#
-# This has to stay in the root module: before Terraform 1.16, an import block
-# in a child module either fails `terraform init` or is silently skipped,
-# depending on the version.
+# Non-self-service: the client seeds the master secret before the first full
+# apply, so it's adopted rather than created. This has to stay in the root
+# module: before Terraform 1.16, an import block in a child module either fails
+# `terraform init` or is silently skipped.
 import {
   for_each = var.cicd_provider == "none" ? [] : [1]
   to       = module.infra.module.platform.azurerm_key_vault_secret.master_non_self_service[0]

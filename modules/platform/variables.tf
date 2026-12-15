@@ -1,12 +1,3 @@
-# ────────────────────────────────────────────────────────────────────────────
-# platform submodule variables. AKS connection details (aks_host,
-# aks_client_certificate, ...) are NOT declared here -- the root module's
-# kubernetes/helm/kubectl provider blocks are fed directly from
-# module.cluster's outputs (see ../../providers.tf); this submodule only
-# declares providers via its own versions.tf, matching the cluster/cicd
-# submodules.
-# ────────────────────────────────────────────────────────────────────────────
-
 variable "subscription_id" {
   type        = string
   description = "Azure subscription ID — cert-manager's DNS01 azureDNS solver needs this embedded directly in its ClusterIssuer manifest."
@@ -20,7 +11,7 @@ variable "resource_group_name" {
   type = string
 }
 
-# --- Key Vault (sourced from the cluster submodule's output) ---
+# --- Key Vault ---
 variable "key_vault_id" {
   type = string
 }
@@ -49,7 +40,7 @@ variable "cert_manager_uami_client_id" {
   default     = null
 }
 
-# --- PostgreSQL (sourced from the cluster submodule's output) ---
+# --- PostgreSQL ---
 variable "postgres_fqdn" {
   type = string
 }
@@ -151,9 +142,8 @@ variable "redis_namespace" {
 }
 
 variable "redis_chart_version" {
-  # 24.1.0 -- see modules/redis's file header: the redis/redis-stack-server
-  # image-swap approach (what 21.2.13 was originally pinned for) silently
-  # drops every RediSearch/RedisJSON/etc. module under Bitnami's chart.
+  # 24.1.0+ bundles RediSearch/RedisJSON in Bitnami's own image; see
+  # modules/redis/main.tf.
   type    = string
   default = "24.1.0"
 }
@@ -206,9 +196,7 @@ variable "redis_network_policy_enabled" {
   default = true
 }
 
-# --- Neo4j --- (always deployed, same as Redis above -- no enable/disable
-# toggle in this repo's existing design; matches terraform-google-ekai's
-# module itself, not its optional enable_neo4j wiring)
+# --- Neo4j ---
 variable "neo4j_namespace" {
   type    = string
   default = "neo4j"

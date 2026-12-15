@@ -1,24 +1,11 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# cicd providers — required_providers is the union of what THIS config's own
-# resources + module.cicd's tree actually use.
-#
-# provider "argocd" is THE reason this is a separate apply/state from
-# ../ (bootstrap+cluster+platform) — see ../main.tf's file header. Its
-# `password` is read from `data.terraform_remote_state.combined.outputs.
-# argocd_admin_password_plaintext`: a value from an ALREADY-COMPLETED separate
-# apply, which Terraform can treat as known before this apply even starts —
-# unlike a same-apply managed resource's computed attribute, which it cannot.
-# ──────────────────────────────────────────────────────────────────────────────
+# argocd's password comes from the combined apply's remote state, which is
+# known before this apply starts; that's why cicd is a separate apply.
 
 terraform {
   required_version = "~> 1.9"
 
-  # No backend block here — this directory is a reusable Terraform module
-  # (a plain relative `source` for anyone using this repo directly), not a
-  # state-holding root config. The actual root config that DOES declare a
-  # backend and gets applied is examples/self-deploy/cicd/ — see that
-  # directory's main.tf, and scripts/init-state-backend.sh for how its
-  # backend config is generated.
+  # No backend: this is a reusable module. examples/self-deploy/cicd/ is the
+  # applied root config.
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
@@ -58,8 +45,7 @@ data "terraform_remote_state" "combined" {
     storage_account_name = "ekaiterraform${var.env_name}"
     container_name       = "ekaitfstate"
     key                  = "${var.env_name}/combined.tfstate"
-    # Azure AD, not an account key -- same as the backend files
-    # scripts/init-state-backend.sh writes (the account has key access off).
+    # The state account has key access off.
     use_azuread_auth = true
   }
 }
@@ -108,24 +94,16 @@ provider "kubectl" {
   load_config_file       = false
 }
 
-# Connection mode: `port_forward_with_namespace = true`. The provider opens a
-# local port-forward to `svc/argocd-server` in the `argocd` namespace using
-# the cluster credentials below. This avoids the public-DNS dependency:
-# `server_addr` would require `argocd.<env>.ekai.ai` to be resolvable from
-# the runner BEFORE provider init, which races against DNS propagation and
-# fails with `no such host` even when the record exists. Port-forward only
-# needs AKS to be reachable, which it always is here because the combined
-# apply already created it. Matches the original 04-cicd/providers.tf's
-# exact reasoning and configuration.
+# Port-forward instead of server_addr: the public ArgoCD hostname may not
+# resolve yet right after DNS changes, failing with `no such host`.
 provider "argocd" {
   port_forward_with_namespace = "argocd"
   username                    = "admin"
   password                    = local.argocd_admin_password
   insecure                    = true
 
-  # ArgoCD's Helm chart is installed with `configs.params.server.insecure=true`
-  # (see modules/argocd/main.tf), so argocd-server listens on HTTP only.
-  # Without this flag the provider tries TLS and fails with `EOF`.
+  # argocd-server runs with server.insecure=true (HTTP only); without this the
+  # provider tries TLS and fails with `EOF`.
   plain_text = true
 
   kubernetes {
@@ -136,15 +114,8 @@ provider "argocd" {
   }
 }
 
-# Only needed for cicd_provider = "github_actions" -- modules/github_action
-# creates real github_* resources (Environments, env secrets, workflow YAML),
-# which this provider configures auth for. Re-reads the master secret here
-# (separately from modules/cicd's own internal read) since the provider
-# block itself needs github_token/github_owner before module.cicd is even
-# evaluated -- a config's provider blocks can't be fed from a value computed
-# inside a child module it calls. Harmless for self-service: the provider
-# isn't validated eagerly, and github_token is "" with zero github_* resources
-# actually created (module.github_action has count = 0).
+# For cicd_provider = "github_actions". Reads the master secret here because a
+# provider block can't be fed from a value computed inside a child module.
 data "azurerm_key_vault_secret" "master_for_github_provider" {
   count        = local.self_service ? 0 : 1
   name         = local.secrets_name
@@ -159,7 +130,6 @@ locals {
 
 provider "github" {
   token = local._github_token
-  # coalesce() only skips null, not "" -- var.github_owner defaults to "",
-  # so a plain ternary is used instead of coalesce() here.
+  # coalesce() skips null but not "", which is github_owner's default.
   owner = var.github_owner != "" ? var.github_owner : local._github_username
 }

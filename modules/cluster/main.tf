@@ -1,26 +1,7 @@
-# ──────────────────────────────────────────────────────────────────────────
-# cluster submodule — VNet, AKS, PostgreSQL, Key Vault, ACR
-# ──────────────────────────────────────────────────────────────────────────
-# Ported from devops/azure-terraform's 02-cluster. Key differences from the
-# source codebase:
-#   • Key Vault is now CREATED here (module.key_vault owns the resource) —
-#     not read via a data source against a client-pre-seeded vault. See
-#     modules/key_vault's file header.
-#   • DB credentials: self-service (cicd_provider = "none") generates them
-#     directly via random_password, matching terraform-aws-ekai/terraform-
-#     google-ekai's self_service branch exactly. Non-self-service still
-#     reads them from the master Key Vault secret (var.secrets_name) — since
-#     the vault is now created in THIS SAME apply rather than pre-existing,
-#     a non-self-service deploy needs a two-step apply: first apply creates
-#     the empty vault (from examples/self-deploy/root: `terraform apply
-#     -target=module.infra.module.cluster.module.key_vault`), the client
-#     seeds var.secrets_name with DB creds + github_token/username/email,
-#     then a full `terraform apply` proceeds normally. This
-#     mirrors the original codebase's own manual pre-seeding step (see
-#     docs/CLIENT-ONBOARDING-AZURE.md in devops/azure-terraform) -- just
-#     shifted one step later now that bootstrap+cluster+platform share a
-#     state instead of Key Vault being client-managed infrastructure.
-# ──────────────────────────────────────────────────────────────────────────
+# Non-self-service reads DB credentials from the master secret in the vault
+# this module creates, so it needs two applies: first
+# `-target=module.infra.module.cluster.module.key_vault`, then the client
+# seeds var.secrets_name, then a full apply.
 
 locals {
   common_tags = merge(var.tags, {
@@ -31,7 +12,6 @@ locals {
   self_service = var.cicd_provider == "none"
 }
 
-# ── Networking ──────────────────────────────────────────────────────────────
 module "log_analytics_workspace" {
   source              = "../log_analytics"
   name                = var.log_analytics_workspace_name
@@ -59,18 +39,13 @@ module "vnet" {
   }
 }
 
-# Wait for the Log Analytics workspace to fully propagate through Azure ARM
-# before AKS tries to attach its `oms_agent` to it. Without this, AKS's
-# OperationalInsights lookup races the LA workspace's regional replication
-# and fails with `ResourceNotFound: Microsoft.OperationalInsights/workspaces/...`
-# even though the workspace was successfully created seconds earlier.
-# 60s is empirically safe; 30s is borderline in some regions.
+# AKS's oms_agent lookup races the new workspace's replication and fails with
+# ResourceNotFound. 60s is empirically safe; 30s is borderline in some regions.
 resource "time_sleep" "wait_for_la_workspace_propagation" {
   depends_on      = [module.log_analytics_workspace]
   create_duration = "60s"
 }
 
-# ── AKS ─────────────────────────────────────────────────────────────────────
 module "aks" {
   source             = "../aks"
   cluster_name       = var.cluster_name
@@ -100,37 +75,21 @@ module "aks" {
   cert_manager_enabled       = var.cert_manager_enabled
   env_name                   = var.env_name
   tags                       = local.common_tags
-  # Explicit dependency on the propagation wait — the implicit one via
-  # `log_analytics_workspace_id` isn't enough; Terraform considers the value
-  # known as soon as the LA workspace resource returns, but Azure's AKS RP
-  # can't query it for ~60s after that.
+  # The implicit dependency via log_analytics_workspace_id doesn't include
+  # the propagation wait.
   depends_on = [time_sleep.wait_for_la_workspace_propagation]
 }
 
-# Wait for AKS's API server to actually become reliably reachable before the
-# platform submodule's kubernetes/helm/kubectl-backed resources hammer it --
-# confirmed live: right after azurerm_kubernetes_cluster reports Succeeded,
-# the API server can still answer the first wave of real calls (Helm's
-# pre-install OpenAPI schema discovery is a heavy one) with "context deadline
-# exceeded" / "http2: client connection lost" for a short window, even though
-# module.cluster's outputs (aks_host, certs, ...) are already known -- same
-# class of race as the LA workspace sleep above, just at the control-plane
-# level instead of a specific RP lookup. Non-deterministic: doesn't reproduce
-# on every apply, which is exactly why it needs a sleep rather than being
-# "probably fine." module.platform's root-level `depends_on = [module.cluster]`
-# (see ../../main.tf) already waits for every resource in this module,
-# including this one, before touching anything Helm/kubectl-based.
+# Right after AKS reports Succeeded, its API server can still fail the first
+# Helm calls with "context deadline exceeded" / "http2: client connection
+# lost". module.platform depends on module.cluster, so it waits for this.
 resource "time_sleep" "wait_for_aks_api_propagation" {
   depends_on      = [module.aks]
   create_duration = "60s"
 }
 
-# ── Key Vault + ESO identity (creates the vault, admin RBAC, a user-assigned
-#    managed identity, federated cred, role) ──────────────────────────────
-# Provisioned here (not in the bootstrap submodule) because the ESO
-# federated credential needs AKS's oidc_issuer_url, only available once AKS
-# exists. The platform submodule consumes the ESO identity's client_id to
-# annotate the ESO ServiceAccount it creates via Helm.
+# Here rather than in bootstrap because ESO's federated credential needs
+# AKS's OIDC issuer URL.
 module "key_vault" {
   source              = "../key_vault"
   env_name            = var.env_name
@@ -142,9 +101,6 @@ module "key_vault" {
   secret_name         = var.secrets_name
 }
 
-# ── DB credentials — self-service generates directly; otherwise read from
-#    the master Key Vault secret (client pre-seeds it, see this file's
-#    header comment for the two-step apply this now requires). ────────────
 data "azurerm_key_vault_secret" "db_credentials" {
   count        = local.self_service ? 0 : 1
   name         = var.secrets_name
@@ -165,10 +121,6 @@ locals {
   backend_db_name     = local.self_service ? "ekai_backend" : local.db_creds["backend_db_name"]
 }
 
-# ── PostgreSQL Flexible Server ──────────────────────────────────────────────
-# No semantics database -- semantics service has been removed from the
-# product entirely (matches the same outright removal already done in
-# devops/aws-terraform, devops/gcp-terraform, and terraform-google-ekai).
 module "postgresql_server" {
   source                              = "../postgresql_server"
   region                              = var.region
@@ -180,9 +132,8 @@ module "postgresql_server" {
   resource_group_name                 = var.resource_group_name
   postgresql_version                  = var.postgresql_version
   enable_ha                           = var.enable_ha
-  # Same zone list AKS's node pools use (var.zones) -- a subscription with a
-  # restricted zone set (confirmed live) needs Postgres pinned to one of
-  # those same zones too, not left to Azure's own auto-assignment.
+  # Subscriptions with a restricted zone set need Postgres pinned to one of
+  # AKS's zones rather than auto-assigned.
   availability_zone            = length(var.zones) > 0 ? var.zones[0] : null
   geo_redundant_backup_enabled = var.geo_redundant_backup_enabled
   env_name                     = var.env_name
@@ -192,10 +143,6 @@ module "postgresql_server" {
   tags                         = local.common_tags
 }
 
-# ── ACR + AcrPull for AKS kubelet ───────────────────────────────────────────
-# create_acr = true  → creates a new ACR and grants AcrPull to the AKS kubelet.
-# create_acr = false → reads the existing ACR via data source; no new registry
-#                      is provisioned. Set existing_acr_name in tfvars.
 module "acr" {
   count                          = var.create_acr ? 1 : 0
   source                         = "../acr"

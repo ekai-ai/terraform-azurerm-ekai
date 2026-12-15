@@ -1,4 +1,3 @@
-# Deploy NGINX Ingress Controller using Helm
 
 resource "kubernetes_namespace" "nginx_ingress" {
   metadata {

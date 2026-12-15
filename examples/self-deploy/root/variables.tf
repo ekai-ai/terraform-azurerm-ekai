@@ -1,17 +1,6 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# Root variables — bootstrap + cluster + platform only (the cicd submodule is
-# a separate apply/state at ./cicd/ — see main.tf's file header for why).
-# Mirrors terraform-aws-ekai/terraform-google-ekai's root variables.tf shape:
-# variables shared across submodules are declared once here and passed into
-# every module block that needs them (see main.tf); the ones also needed
-# directly by ./cicd/ are declared again there too — same name, same meaning,
-# separate Terraform config, both fed by the same tfvars file.
-# ──────────────────────────────────────────────────────────────────────────────
+# Variables cicd also needs are declared again in cicd/variables.tf.
 
-# ═══════════════════════════════════════════════════════════════════════════
-# Shared across layers (also redeclared in cicd/variables.tf where cicd
-# needs its own copy)
-# ═══════════════════════════════════════════════════════════════════════════
+# --- Shared ---
 
 variable "subscription_id" {
   description = "Azure subscription ID. Same subscription for every submodule."
@@ -168,7 +157,7 @@ variable "rbac_principal_ids" {
   default     = []
 }
 
-# ── CI/CD provider ─────────────────────────────────────────────────────────────
+# --- CI/CD provider ---
 variable "cicd_provider" {
   description = <<-EOT
     CI/CD provider for building and pushing Docker images.
@@ -193,9 +182,7 @@ variable "tags" {
   default     = {}
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# bootstrap submodule (DNS zone + RBAC)
-# ═══════════════════════════════════════════════════════════════════════════
+# --- bootstrap (DNS zone, RBAC) ---
 
 variable "manage_dns_zone" {
   description = "If true, the bootstrap submodule creates the DNS zone. Set false when the zone already exists."
@@ -203,9 +190,7 @@ variable "manage_dns_zone" {
   default     = true
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# cluster submodule (VNet, AKS, PostgreSQL, Key Vault, ACR)
-# ═══════════════════════════════════════════════════════════════════════════
+# --- cluster (VNet, AKS, PostgreSQL, Key Vault, ACR) ---
 
 variable "vnet_cidr" {
   type    = string
@@ -414,9 +399,8 @@ variable "postgresql_version" {
 }
 
 variable "postgres_flexible_server_sku_name" {
-  # GP (General Purpose), not Burstable -- Burstable doesn't support HA at
-  # all, and this repo defaults enable_ha = true below. Override to a
-  # Burstable SKU only for a non-prod env, alongside enable_ha = false.
+  # General Purpose: Burstable doesn't support HA, and enable_ha defaults to
+  # true. Use Burstable only together with enable_ha = false.
   type    = string
   default = "GP_Standard_D2s_v3"
 }
@@ -448,9 +432,7 @@ variable "existing_acr_name" {
   default = null
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# platform submodule (nginx-ingress, cert-manager, ESO, ArgoCD, Redis)
-# ═══════════════════════════════════════════════════════════════════════════
+# --- platform (nginx-ingress, cert-manager, ESO, ArgoCD, Redis, Neo4j) ---
 
 variable "argocd_namespace" {
   type    = string
@@ -505,9 +487,8 @@ variable "redis_namespace" {
 }
 
 variable "redis_chart_version" {
-  # 24.1.0 -- see modules/redis's file header: the redis/redis-stack-server
-  # image-swap approach (what 21.2.13 was originally pinned for) silently
-  # drops every RediSearch/RedisJSON/etc. module under Bitnami's chart.
+  # Swapping in the redis-stack-server image under Bitnami's chart silently
+  # drops the RediSearch/RedisJSON modules (see modules/redis).
   type    = string
   default = "24.1.0"
 }
@@ -548,8 +529,7 @@ variable "redis_network_policy_enabled" {
   default = true
 }
 
-# --- Neo4j (always deployed, same as Redis above -- see modules/platform's
-# file header for why this repo doesn't use AWS/GCP's enable_neo4j toggle) ---
+# --- Neo4j ---
 variable "neo4j_namespace" {
   type    = string
   default = "neo4j"

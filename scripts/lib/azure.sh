@@ -1,22 +1,15 @@
 # shellcheck shell=bash
 # The constants below are used by the scripts that source this:
 # shellcheck disable=SC2034
-# ──────────────────────────────────────────────────────────────────────────────
-# scripts/lib/azure.sh — Azure helpers shared by the scripts
-# ──────────────────────────────────────────────────────────────────────────────
-
 # Lowercase, no spaces, for comparing Azure names: a location comes back as
 # "northeurope" in some places and "North Europe" in others, and resource
 # group names are case-insensitive.
 azure_name_key() { tr -d ' ' <<<"$1" | tr '[:upper:]' '[:lower:]'; }
 
-# assign_role <object id> <role> <scope> [<condition>]: gives a service
-# principal a role, retrying for half a minute -- a principal or role
-# definition created moments ago takes a while to show up. An assignment
-# that's already there counts as success (az returns it, whatever its
-# condition), so one with another condition -- made by an earlier release,
-# before the condition changed -- is replaced first. Returns 1 if it never
-# succeeds.
+# assign_role <object id> <role> <scope> [<condition>]: retries because a
+# freshly created principal or role definition takes a while to show up. az
+# treats an existing assignment as success whatever its condition, so one with
+# a different condition is deleted first.
 assign_role() {
   local attempt stale
   local args=(--assignee-object-id "$1" --assignee-principal-type ServicePrincipal --role "$2" --scope "$3")
@@ -41,10 +34,8 @@ assign_role() {
   return 1
 }
 
-# remove_role <object id> <role name> <scope>: removes that role assignment
-# if it's there (az's own delete fails when there's nothing to delete, so a
-# re-run would look like an error). Returns 1 only if it couldn't look or
-# couldn't remove it.
+# remove_role <object id> <role name> <scope>: az's own delete fails when
+# there's nothing to delete, so this checks first.
 remove_role() {
   local ids
   ids=$(az role assignment list --assignee-object-id "$1" --scope "$3" --query "[?roleDefinitionName=='$2'].id" -o tsv 2>/dev/null) || return 1
@@ -56,15 +47,9 @@ remove_role() {
 }
 
 # sweep_grants <object id> <join role name> <RBAC admin scopes to keep>
-# <join role scope to keep> [<DNS zone scope to keep>]: removes the SP's
-# "Role Based Access Control Administrator", <join role> and "Private DNS
-# Zone Contributor" assignments at any other scope -- what an earlier run
-# granted for settings that have changed since (a Key Vault certificate no
-# longer used, another VNet or DNS zone, a group no longer shared). Those are
-# the only roles looked at; anything else assigned to the SP stays. The
-# scopes to keep are newline-separated and compared case-insensitively. Only
-# the current subscription is looked at: a grant on a DNS zone in another
-# subscription is removed by self-deploy-destroy.sh, not by a later run.
+# <join role scope to keep> [<DNS zone scope to keep>]: removes those three
+# roles' assignments at any other scope, left by an earlier run's settings.
+# Scopes are newline-separated. Only the current subscription is looked at.
 sweep_grants() {
   local sp="$1" join_role="$2" keep_rbac="$3" keep_join="$4" keep_zone="${5:-}" rows id scope role keep
   rows=$(az role assignment list --assignee-object-id "${sp}" --all \
@@ -92,23 +77,19 @@ rbac_admin_condition() {
   echo "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${ids}})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${ids}}))"
 }
 
-# Built-in role definition IDs, for the conditions above.
 KEY_VAULT_SECRETS_USER_ROLE_ID="4633458b-17de-408a-b874-0445c86b69e6"
 KEY_VAULT_SECRETS_OFFICER_ROLE_ID="b86a8fe4-44ce-4948-aee5-eccb2c155cd7"
 NETWORK_CONTRIBUTOR_ROLE_ID="4d97b98b-1d4f-4787-a291-c67834d212e7"
 DNS_ZONE_CONTRIBUTOR_ROLE_ID="befefa01-2a29-4197-83a8-272ff33ce314"
 ACR_PULL_ROLE_ID="7f951dda-4ed3-4680-a7ca-43fe172d538d"
 
-# custom_role_json <name> <assignable scope> <description> <actions as a JSON
-# array>: the role definition az role definition create/update takes.
+# custom_role_json <name> <assignable scope> <description> <actions JSON array>
 custom_role_json() {
   jq -n --arg name "$1" --arg scope "$2" --arg description "$3" --argjson actions "$4" \
     '{Name: $name, Description: $description, Actions: $actions, NotActions: [], AssignableScopes: [$scope]}'
 }
 
-# ensure_custom_role <role definition file>: creates the custom role, or
-# updates an existing one to match (a re-run after its actions changed).
-# On failure, az's error is on stderr.
+# ensure_custom_role <role definition file>: creates or updates the role.
 ensure_custom_role() {
   local name scope err
   name=$(jq -r '.Name' "$1")
@@ -134,12 +115,9 @@ azure_reserved_subnet() {
   esac
 }
 
-# What the deployer SP needs on a client's VNet outside its own resource
-# group (network.vnet_id): read the VNet and its subnets, put the AKS nodes
-# and the PostgreSQL server in two of them, and link the database's private
-# DNS zone to it. Nothing that changes or deletes anything in the VNet. One
-# custom role per env, named after env_name -- role names are unique per
-# Entra tenant.
+# The deployer SP's role on a client's VNet (network.vnet_id): join only,
+# nothing that changes the VNet. Named after env_name because role names are
+# unique per Entra tenant.
 network_join_role_name() { echo "Ekai network join (${1})"; }
 NETWORK_JOIN_ROLE_ACTIONS='[
   "Microsoft.Network/virtualNetworks/read",
@@ -149,25 +127,19 @@ NETWORK_JOIN_ROLE_ACTIONS='[
 ]'
 
 # ── The env's resource group ─────────────────────────────────────────────────
-# A group self-deploy.sh creates carries this tag, its value the env_name it
-# was created for. self-deploy-destroy.sh only offers to delete a whole group
-# tagged with its own env (or one with nothing of anyone else's left in it);
-# the tag is never added to a group that already existed.
+# Set (to env_name) only on a group self-deploy.sh creates; self-deploy-destroy.sh
+# only offers to delete a whole group tagged with its own env.
 EKAI_MANAGED_TAG="ekai-managed"
 
-# resource_group_mode <subscription> <group> <env_name>: how the env stands
-# with its resource group.
-#   new     doesn't exist yet: self-deploy.sh creates it, tagged
-#   ours    created by self-deploy.sh for this env (tagged with it)
-#   rerun   not tagged for this env, but holds its Terraform state: an install
-#           made before the tag existed, or one in a shared group
-#   empty   exists and is empty: made for this env by someone else
-#   shared  exists and holds other resources -- another env's group too
-# Prints nothing and returns 1 if it can't tell (az failed).
+# resource_group_mode <subscription> <group> <env_name>: returns 1 if az fails.
+#   new     doesn't exist yet
+#   ours    tagged for this env
+#   rerun   untagged, but holds this env's Terraform state
+#   empty   exists and is empty
+#   shared  exists and holds other resources
 resource_group_mode() {
   local sub="$1" rg="$2" env="$3" exists tag count
-  # -o tsv: in the user's own default output format (say, a table) the
-  # answer wouldn't read "true" or "false".
+  # -o tsv: the user's default output format may be a table.
   exists=$(az group exists --subscription "${sub}" --name "${rg}" -o tsv 2>/dev/null) || return 1
   if [[ "${exists}" == "false" ]]; then
     echo new
@@ -188,16 +160,11 @@ resource_group_mode() {
   fi
 }
 
-# shared_resource_group = true: instead of Owner on the group, the deployer SP
-# gets this custom role there -- the resource types the root apply creates,
-# each managed whole (`<type>/*`, as Azure's own built-in roles do it: an
-# explicit list of every AKS or PostgreSQL sub-action would break with each
-# API addition) -- plus Role Based Access Control Administrator limited to the
-# roles Terraform assigns (DEPLOYER_ASSIGNABLE_ROLE_IDS). RBAC can't tell
-# resources apart by who made them, so the SP can still change other
-# resources of these types in the group; that's why a group of its own stays
-# the default. The privateDnsOperation* entries are how Terraform follows a
-# private DNS zone change through; Private DNS Zone Contributor has them too.
+# shared_resource_group = true: the deployer SP gets this role instead of Owner
+# on the group. Each type is granted whole (`<type>/*`, as Azure's built-in
+# roles do) because listing every sub-action would break with each API
+# addition. The privateDnsOperation* entries are how Terraform polls a private
+# DNS zone change.
 deployer_role_name() { echo "Ekai deployer (${1})"; }
 DEPLOYER_ROLE_ACTIONS='[
   "Microsoft.Resources/subscriptions/resourceGroups/read",
@@ -215,10 +182,7 @@ DEPLOYER_ROLE_ACTIONS='[
   "Microsoft.OperationalInsights/workspaces/*",
   "Microsoft.Insights/diagnosticSettings/*"
 ]'
-# Every role an azurerm_role_assignment in the self-service path assigns:
-# Key Vault Secrets User/Officer (modules/key_vault, app_workload_identity,
-# tls_secret), Network Contributor (modules/aks, client subnet), DNS Zone
-# Contributor (modules/bootstrap, modules/aks), AcrPull (modules/acr).
+# Every role an azurerm_role_assignment in the self-service path assigns.
 DEPLOYER_ASSIGNABLE_ROLE_IDS=(
   "${KEY_VAULT_SECRETS_USER_ROLE_ID}"
   "${KEY_VAULT_SECRETS_OFFICER_ROLE_ID}"

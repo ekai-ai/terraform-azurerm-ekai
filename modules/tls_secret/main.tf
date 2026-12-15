@@ -1,32 +1,15 @@
-# ──────────────────────────────────────────────────────────────────────────
-# tls_secret — the client's own wildcard certificate, used instead of
-# modules/cert-manager when tls.source is "key_vault" or "file".
-#
-# Either way it ends up as one kubernetes.io/tls secret named var.tls_name in
-# a namespace of its own per source (<var.namespace>-file or -kv), annotated for reflector to copy into var.target_namespaces
-# (the app and ArgoCD namespaces) -- the same shape cert-manager produces for
-# Let's Encrypt, so the ingresses don't care which source is in use. The
-# secret can't be written straight into the app namespace: that namespace is
-# created by the separate cicd apply, after this one.
-#
-#   key_vault -- ESO syncs the certificate from the client's vault every hour,
-#                so a renewal there reaches the cluster without a redeploy.
-#                ESO's existing managed identity gets read access to that one
-#                certificate only.
-#   file      -- Terraform writes the PEM content it was given. Renewing means
-#                replacing the files and applying again.
-# ──────────────────────────────────────────────────────────────────────────
+# The client's own wildcard certificate (tls.source "key_vault" or "file"), as
+# a kubernetes.io/tls secret that reflector copies into the app and ArgoCD
+# namespaces. It can't be written into the app namespace directly: the
+# separate cicd apply creates that namespace later.
 
 locals {
   file      = var.certificate_source == "file"
   key_vault = var.certificate_source == "key_vault"
 
-  # One namespace per source. Both sources write a secret named var.tls_name,
-  # and ESO's is removed by garbage collection some time after its
-  # ExternalSecret: in one shared namespace, switching between file and
-  # key_vault would create the new secret while the old one may still be
-  # there (AlreadyExists). A new namespace name replaces the namespace
-  # instead, old contents first. Reflector moves its copies to the new source.
+  # One namespace per source: ESO's secret is garbage-collected some time
+  # after its ExternalSecret, so switching sources in one namespace could hit
+  # AlreadyExists. A new name replaces the namespace, old contents first.
   source_namespace = "${var.namespace}-${local.file ? "file" : "kv"}"
 
   reflector_annotations = {

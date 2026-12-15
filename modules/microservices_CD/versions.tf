@@ -1,5 +1,4 @@
-# `argocd` provider lives in the argoproj-labs namespace, not hashicorp.
-# Required so Terraform can resolve the source address for child-module use.
+# argocd isn't in the hashicorp namespace; child modules must declare its source.
 terraform {
   required_version = "~> 1.9"
 

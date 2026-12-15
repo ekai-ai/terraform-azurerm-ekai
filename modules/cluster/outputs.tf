@@ -1,7 +1,3 @@
-# ────────────────────────────────────────────────────────────────────────────
-# cluster submodule outputs — consumed by the platform and cicd submodules.
-# ────────────────────────────────────────────────────────────────────────────
-
 output "env_name" {
   value = var.env_name
 }
@@ -35,8 +31,6 @@ output "aks_oidc_issuer_url" {
   value = module.aks.oidc_issuer_url
 }
 
-# UAMI client_id used by cert-manager Helm chart's serviceAccount annotation
-# (workload identity for DNS01 challenges via Azure DNS Contributor role).
 # Null when cert_manager_enabled = false.
 output "cert_manager_uami_client_id" {
   value = module.aks.client_id

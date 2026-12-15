@@ -1,13 +1,6 @@
-# ──────────────────────────────────────────────────────────────────────────
-# vnet — the network AKS and PostgreSQL go in.
-#
-# By default it creates one from the CIDR variables (unchanged from before).
-# With var.existing it creates nothing and reads the client's VNet and the two
-# subnets they picked instead; the checks that can only be made against the
-# real objects (region, custom DNS) are here, the rest in modules/aks and
-# scripts/preflight.sh (subnet delegation -- the azurerm_subnet data source
-# doesn't expose it).
-# ──────────────────────────────────────────────────────────────────────────
+# Creates the VNet from the CIDR variables, or with var.existing reads the
+# client's VNet and subnets. Subnet delegation is checked in
+# scripts/preflight.sh: the azurerm_subnet data source doesn't expose it.
 
 locals {
   create = var.existing == null
@@ -57,7 +50,6 @@ resource "azurerm_subnet_route_table_association" "public_subnet_route_table_ass
 
 }
 
-#private subnet
 resource "azurerm_subnet" "private_subnet_1" {
   count                = local.create ? 1 : 0
   name                 = "${var.cluster_name}-pri-sub-1"

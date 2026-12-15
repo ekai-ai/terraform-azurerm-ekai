@@ -32,8 +32,7 @@ output "oidc_issuer_url" {
   value       = azurerm_kubernetes_cluster.aks.oidc_issuer_url
 }
 
-# Kubelet managed identity — used by ACR module to grant AcrPull, so pods
-# can pull images from the client's ACR without docker creds.
+# The ACR module grants this identity AcrPull.
 output "kubelet_identity_object_id" {
   # one(): a plan with mocked providers (tests/) has no kubelet_identity
   # block yet; a real cluster always has exactly one.

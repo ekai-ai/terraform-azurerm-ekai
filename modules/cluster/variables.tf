@@ -1,7 +1,3 @@
-# ────────────────────────────────────────────────────────────────────────────
-# cluster submodule variables.
-# ────────────────────────────────────────────────────────────────────────────
-
 # --- Identity ---
 variable "region" {
   type        = string
@@ -159,10 +155,8 @@ variable "rbac_principal_ids" {
   description = "Extra objectIds (additional admins) granted Key Vault Secrets Officer on top of the deploying caller, which always gets it."
 }
 
-# --- CI/CD provider (same value as the platform/cicd submodules' — the root's
-# single tfvars file is shared) — only checked here for whether it's "none"
-# (self-service: generate DB credentials directly instead of requiring a
-# pre-existing Key Vault secret). ----------------------------------------
+# "none" (self-service) generates the DB credentials instead of reading them
+# from a pre-seeded Key Vault secret.
 variable "cicd_provider" {
   type    = string
   default = "none"
@@ -172,7 +166,7 @@ variable "cicd_provider" {
   }
 }
 
-# --- DNS (existing zone, created by the bootstrap submodule — read-only here) ---
+# --- DNS ---
 variable "dns_zone_id" {
   description = "The DNS zone's ID (module.bootstrap): cert-manager's identity gets DNS Zone Contributor on it."
   type        = string

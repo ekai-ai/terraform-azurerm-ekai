@@ -1,17 +1,6 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# cicd variables — the subset of modules/cicd's variables that are genuine
-# human/tfvars inputs. Everything modules/cicd needs that used to come from
-# `data "terraform_remote_state" "cluster"` / "platform" in the original
-# 04-cicd/main.tf is NOT declared here — main.tf reads those directly from
-# `data.terraform_remote_state.combined.outputs.*` instead and passes them
-# straight into the module "cicd" call.
-#
-# This file is read from the SAME env/<env>.tfvars file the combined root
-# (../variables.tf) reads — subscription_id/region/env_name/resource_group_name/
-# dns_zone/secrets_name/namespace/tls_name/cicd_provider are declared again
-# here (same name, same meaning) because this is a separate Terraform config
-# with its own variable namespace, not because the value differs.
-# ──────────────────────────────────────────────────────────────────────────────
+# Values that come from the combined apply's state aren't declared here;
+# cicd reads them via terraform_remote_state. Shared settings are declared
+# again because this is a separate config fed by the same settings file.
 
 variable "subscription_id" {
   type = string
@@ -64,9 +53,7 @@ variable "tags" {
   default = {}
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# github_actions path only (cicd_provider = "github_actions")
-# ═══════════════════════════════════════════════════════════════════════════
+# --- cicd_provider = "github_actions" only ---
 
 variable "github_owner" {
   type    = string
@@ -144,9 +131,7 @@ variable "aws_ecr_secret_access_key" {
   sensitive = true
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# cicd_provider = "none" (self-service) only
-# ═══════════════════════════════════════════════════════════════════════════
+# --- cicd_provider = "none" (self-service) only ---
 
 variable "existing_image_registry_base_url" {
   description = "cicd_provider = \"none\" only: registry the app images are pulled from, as host/path (no https:// or oci:// prefix). Null (or \"\", as older settings files have it) uses Ekai's public registry, public.ecr.aws/s7m9t1b0 -- set it only if you mirror the images."

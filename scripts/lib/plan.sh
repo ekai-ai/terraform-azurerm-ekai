@@ -1,21 +1,10 @@
 # shellcheck shell=bash
-# ──────────────────────────────────────────────────────────────────────────────
-# scripts/lib/plan.sh — what a saved Terraform plan would destroy that can't
-# be put back
-#
-# self-deploy.sh applies without asking, and a settings change can make
-# Terraform replace things whose data doesn't survive that: the database,
-# Key Vault and its master secret, the generated passwords and keys, the AKS
-# cluster with the Redis/Neo4j volumes on it, the DNS zone the registrar
-# delegates to. self-deploy.sh plans first and stops if this prints anything.
-#
-# Everything else may go: switching tls.source, for one, deletes cert-manager
-# and its identity, which is the point of the switch.
-# ──────────────────────────────────────────────────────────────────────────────
+# self-deploy.sh applies without asking, so it stops if a plan would delete or
+# replace something whose data can't be put back (database, Key Vault secrets,
+# generated passwords, the cluster with its volumes, the delegated DNS zone).
 
-# plan_destructive_changes <plan file>: one line per resource the plan would
-# delete or replace, "address (delete then create)". Run from the directory
-# the plan was made in. Prints nothing if there are none.
+# plan_destructive_changes <plan file>: one "address (delete then create)" line
+# per such resource. Run from the directory the plan was made in.
 plan_destructive_changes() {
   terraform show -json "$1" | jq -r '
     ["azurerm_kubernetes_cluster", "azurerm_postgresql_flexible_server",

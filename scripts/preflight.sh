@@ -4,36 +4,9 @@
 #
 # Usage:  ./scripts/preflight.sh <ENV>
 #
-# Changes nothing. Checks:
-#   - the settings in env/<ENV>.tfvars.json or env/<ENV>.tfvars: every
-#     Terraform variable validation, run now instead of mid-deploy
-#   - the names Azure makes globally unique: the Terraform state storage
-#     account (built from env_name) and the Key Vault -- free, or already
-#     this env's own
-#   - the resource group: new, this env's own, or empty -- or, holding
-#     other resources, allowed only with shared_resource_group = true (and
-#     a warning for resources of the types the deployer can then change)
-#   - the cluster's internal address ranges against the VNet's and AKS's
-#     reserved ones, and with your own VNet (network.vnet_id): that it's in
-#     `region`, that the subnets exist, the AKS subnet isn't delegated and
-#     has a free address for every node (and pod, with classic Azure CNI),
-#     the PostgreSQL subnet is delegated to PostgreSQL and big enough, and
-#     your private DNS zone for it (network.postgres_private_dns_zone_id)
-#     exists and is linked to the VNet; with
-#     warnings for what can stop traffic without failing the deploy: custom
-#     DNS servers, a network security group or a default route through a
-#     firewall on the AKS subnet, ranges that overlap peered networks
-#   - the TLS certificate, when you bring your own (tls.source):
-#       file      -- the files exist, the key is unencrypted and belongs to
-#                    the certificate, it isn't expired (warns under 30 days),
-#                    it covers *.<dns_zone> or every hostname, and the chain
-#       key_vault -- the vault exists, uses Azure RBAC and is in this
-#                    subscription's tenant; the certificate exists, its key is
-#                    exportable, and expiry and hostnames as above (when your
-#                    account can read certificates in that vault)
-#
-# Prints ✓ / ⚠ / ✗ per check and exits 1 if anything is ✗. self-deploy.sh runs
-# this first; run it on its own to check settings before a deploy.
+# Changes nothing. Checks the settings, the globally unique names, the
+# resource group, the network and a certificate you bring, printing ✓ / ⚠ / ✗
+# per check; exits 1 if anything is ✗. self-deploy.sh runs this first.
 #
 # Requires: terraform, jq, openssl, and az logged in to the subscription
 # (without it, the Azure checks are skipped with a warning).
@@ -70,12 +43,9 @@ echo "  ✓ settings in ${CFG_FILE} are valid"
 
 DNS_ZONE=$(cfg_get dns_zone)
 TLS_SOURCE=$(cfg_get tls.source)
-# Every hostname served: the ekai-saas chart's ingress (portal, backend, erd)
-# and ArgoCD's.
 HOSTS=("portal.${DNS_ZONE}" "backend.${DNS_ZONE}" "erd.${DNS_ZONE}" "$(cfg_get argocd_ingress_host)")
 
-# The two names Azure makes unique across all of Azure, checked before
-# anything is created. A name that's already this env's (a re-run) is fine.
+# A name that's already this env's (a re-run) is fine.
 check_names() {
   local sub rg region sa kv kv_json kv_rg deleted_location available
   sub=$(cfg_get subscription_id)
@@ -123,10 +93,6 @@ check_names() {
   esac
 }
 
-# The env's resource group: one self-deploy.sh creates is the env's own; one
-# that already holds other resources needs shared_resource_group = true, and
-# then the deployer gets a role limited to the resource types Ekai creates
-# instead of Owner (see lib/azure.sh).
 check_resource_group() {
   local sub rg env mode others count names managed
   sub=$(cfg_get subscription_id)
@@ -179,8 +145,7 @@ check_resource_group() {
   esac
 }
 
-# The settings holding the cluster's internal ranges: services, and pods
-# with overlay (classic Azure CNI gives pods VNet addresses instead).
+# Classic Azure CNI gives pods VNet addresses, so pod_cidr only counts with overlay.
 cluster_range_settings() {
   echo "network.service_cidr"
   if [[ "$(cfg_get network.plugin_mode)" == "overlay" ]]; then
@@ -188,10 +153,8 @@ cluster_range_settings() {
   fi
 }
 
-# check_ranges <VNet description> <VNet range>...: the cluster's internal
-# ranges can't overlap the VNet, and neither those nor the VNet can overlap
-# what AKS reserves. modules/aks makes the same check when it plans; this one
-# runs before anything is created.
+# check_ranges <VNet description> <VNet range>...: the same check modules/aks
+# makes at plan time, run before anything is created.
 check_ranges() {
   local vnet="$1" key range other found=0
   shift
@@ -224,9 +187,7 @@ check_ranges() {
 }
 
 # Your own VNet (network.vnet_id): the checks only Azure's view of the
-# network can answer -- where it is, what's already in the subnets, what's
-# attached to them. Terraform checks the region and the AKS subnet's size
-# again when it plans.
+# network can answer.
 check_network() {
   local sub rg region vnet_id aks_subnet_id pg_subnet_id vnet_rg vnet_name tmp
   local vnet_json usage_json aks_json pg_json location dns peered key range other
@@ -291,10 +252,8 @@ check_network() {
       check_fail "AKS can't use ${aks_subnet_id##*/}: it's delegated to ${delegations}. Pick a subnet without a delegation for network.aks_subnet_id."
     fi
 
-    # Free addresses, on a first install only: on a re-run the cluster's own
-    # nodes already hold theirs. Same count as modules/aks: the autoscalers'
-    # maximum plus upgrade surge (60% system, 50% apps), times 31 with
-    # classic Azure CNI (30 pods per node plus the node).
+    # First install only: on a re-run the nodes already hold their addresses.
+    # Same count as modules/aks.
     if aks_err=$(az aks show --resource-group "${rg}" --name "$(cfg_get cluster_name)" --subscription "${sub}" -o none 2>&1); then
       check_ok "the cluster already exists in ${aks_subnet_id##*/} (a re-run)"
     elif grep -qE 'ResourceNotFound|ResourceGroupNotFound' <<<"${aks_err}"; then
@@ -325,9 +284,8 @@ check_network() {
       check_warn "${aks_subnet_id##*/} has network security group ${nsg##*/}, which AKS doesn't change. It has to let your users reach the ingress load balancer on TCP 80 and 443 (its IP is known after the deploy), and keep traffic within the VNet allowed."
     fi
 
-    # The default outbound type sends the cluster's traffic out through its
-    # load balancer; a default route to a firewall sends it, and the
-    # replies to the ingress load balancer, somewhere else.
+    # A default route to a firewall breaks the load balancer's outbound and
+    # the ingress replies.
     route_table=$(jq -r '.routeTable.id // empty' <<<"${aks_json}")
     if [[ -n "${route_table}" ]]; then
       default_hop=$(az network route-table show --ids "${route_table}" --query "routes[?addressPrefix=='0.0.0.0/0'] | [0].nextHopType" -o tsv 2>/dev/null || true)
@@ -363,10 +321,8 @@ check_network() {
   rm -rf "${tmp:?}"
 }
 
-# network.postgres_private_dns_zone_id: the client's zone for the database's
-# address. Azure writes the server's record into it, but doesn't link it to
-# the VNet -- something in the VNet has to answer for it already: a link from
-# the zone, or DNS servers that forward to Azure DNS where it's linked.
+# Azure writes the server's record into the client's zone but doesn't link it
+# to the VNet, so something in the VNet has to resolve it already.
 check_postgres_dns_zone() {
   local vnet_id="$1" dns="$2" zone_id zone_sub zone_rg zone tmp state links
   zone_id=$(cfg_get network.postgres_private_dns_zone_id)
@@ -407,9 +363,8 @@ check_postgres_dns_zone() {
   rm -rf "${tmp:?}"
 }
 
-# Key Vault: the vault itself (control plane -- subscription Owner can read
-# it), then the certificate (data plane -- needs a Key Vault data role, which
-# Owner doesn't include, so not being able to read it is only a warning).
+# Reading the certificate needs a Key Vault data role, which Owner doesn't
+# include, so failing to read it is only a warning.
 check_key_vault_certificate() {
   local kv_id cert_name vault tmp kv_json cert_json err my_tenant kv_tenant
   kv_id=$(cfg_get tls.key_vault_id)
@@ -435,11 +390,8 @@ check_key_vault_certificate() {
   if [[ "${kv_tenant}" != "${my_tenant}" ]]; then
     check_fail "${vault} is in another Entra tenant (${kv_tenant}). ESO's managed identity can only read vaults in this subscription's tenant (${my_tenant})."
   fi
-  # The cluster reaches the vault like any client: over the public endpoint
-  # unless the vault has a private endpoint in a network the cluster can
-  # route to (with the vault's private DNS zone linked). Neither is
-  # something Terraform sets up for a vault it doesn't own, so warn rather
-  # than fail -- the client may well have that network in place.
+  # Warn rather than fail: the client may have a private endpoint the
+  # cluster can route to, which Terraform can't see.
   if [[ "$(jq -r '.properties.publicNetworkAccess // "Enabled"' <<<"${kv_json}")" == "Disabled" ]]; then
     check_warn "${vault} has public network access disabled, so the cluster can only reach it through a private endpoint in a network the cluster is connected to, with the vault's private DNS zone linked. Without that, the certificate never syncs into the cluster."
   elif [[ "$(jq -r '.properties.networkAcls.defaultAction // "Allow"' <<<"${kv_json}")" == "Deny" ]]; then

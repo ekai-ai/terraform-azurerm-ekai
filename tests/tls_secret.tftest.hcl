@@ -1,5 +1,5 @@
 # modules/tls_secret on its own: what the client's certificate turns into
-# in the cluster, for each source. Run from the repo root: terraform test
+# in the cluster, for each source.
 
 mock_provider "azurerm" {}
 mock_provider "kubernetes" {}

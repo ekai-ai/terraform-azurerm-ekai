@@ -1,32 +1,20 @@
 # shellcheck shell=bash
 # REPO_ROOT is set by the script that sources this:
 # shellcheck disable=SC2154
-# ──────────────────────────────────────────────────────────────────────────────
-# scripts/lib/config.sh — read an env's settings the way Terraform reads them
-#
-# Settings live in env/<ENV>.tfvars.json (what ekai-deployer's install.sh
-# writes) or env/<ENV>.tfvars (HCL, older installs and hand-written ones).
-# Instead of grepping either file, cfg_load has `terraform console` evaluate
-# it against examples/self-deploy/root/variables.tf -- the config the settings
-# are applied through. Scripts then see exactly what the apply will: either
-# format, every default filled in, and every variable validation already run,
-# before anything has been created. variables.tf needs no providers, so this
-# needs no `terraform init`.
+# Reads env/<ENV>.tfvars.json or env/<ENV>.tfvars by having `terraform console`
+# evaluate it against examples/self-deploy/root/variables.tf, so scripts see
+# defaults and validations exactly as the apply will. Needs no `terraform init`.
 #
 # Usage, from a script that set REPO_ROOT and runs with set -euo pipefail:
 #   source "${SCRIPT_DIR}/lib/config.sh"
 #   cfg_load "${ENV}"                 # sets CFG_FILE; exits on invalid settings
 #   REGION=$(cfg_get region)          # "" when unset; nested keys: tls.source
 #   if cfg_bool manage_dns_zone; then ...
-# ──────────────────────────────────────────────────────────────────────────────
 
-# The console expression: every non-sensitive variable in variables.tf, so a
-# new setting is readable without touching this file, plus the names the root
-# module derives when they're left null (main.tf) -- key_vault_name with the
-# subscription ID the provider reports, lowercase, standing in for the one it
-# reads. One line: older Terraform versions' console doesn't take multi-line
-# input. base64 because console prints strings HCL-escaped ("${" comes out as
-# "$${"), which isn't JSON.
+# Every non-sensitive variable plus the names main.tf derives when left null.
+# One line: older Terraform versions' console doesn't take multi-line input.
+# base64 because console prints strings HCL-escaped ("${" comes out as "$${"),
+# which isn't JSON.
 CFG_DERIVED='tls_name = coalesce(var.tls_name, "${var.env_name}-ekai-wildcard-tls"), argocd_ingress_host = coalesce(var.argocd_ingress_host, "argocd.${var.dns_zone}"), key_vault_name = coalesce(var.key_vault_name, substr("ekai-${var.env_name}-${replace(lower(var.subscription_id), "-", "")}", 0, 24)), cluster_name = coalesce(var.cluster_name, "ekai-saas-aks-${var.env_name}")'
 
 cfg_expr() {
@@ -75,19 +63,15 @@ cfg_load() {
 
   tmp=$(mktemp -d)
   cp "${REPO_ROOT}/examples/self-deploy/root/variables.tf" "${tmp}/"
-  # console exits 0 and still prints the value when a validation fails --
-  # the failure only shows up in its errors -- and prints warnings (for
-  # settings only the cicd apply uses) to stdout. So the value is picked out
-  # by its shape, and an error or no value means the settings are unusable.
-  # Both streams come back through the pipe, not a file: through snap's
-  # terraform wrapper, stderr redirected to a file arrives empty, and a
-  # failed validation would pass unnoticed.
+  # console exits 0 and still prints the value when a validation fails, and
+  # prints warnings to stdout, so the value is picked out by its shape. Both
+  # streams go through the pipe: through snap's terraform wrapper, stderr
+  # redirected to a file arrives empty.
   out=$(cd "${tmp}" && TF_INPUT=0 terraform console -no-color -var-file="${CFG_FILE}" <<<"$(cfg_expr "${tmp}/variables.tf")" 2>&1) || true
   b64=$(grep -E '^"[A-Za-z0-9+/=]+"$' <<<"${out}" | tail -1 | tr -d '"' || true)
   if [[ -z "${b64}" ]] || grep -q '^Error:' <<<"${out}"; then
     echo "ERROR: couldn't read the settings in ${CFG_FILE}:" >&2
     if grep -q '^Error:' <<<"${out}"; then
-      # The errors only, not the warnings or the value printed after them.
       awk '/^Error:/ {p = 1} /^Warning:/ || /^"[A-Za-z0-9+\/=]+"$/ {p = 0} p' <<<"${out}" >&2
     else
       echo "  a required setting is missing. These have no default: $(cfg_required "${tmp}/variables.tf")" >&2
@@ -124,11 +108,9 @@ cfg_path() {
 }
 
 # ── A copy of the settings next to the state ─────────────────────────────────
-# env/ is gitignored and holds secrets, so it exists only where the env was
-# deployed from. init-state-backend.sh copies the settings (and a tls.source =
-# "file" certificate) into the state container on every run, and
-# self-deploy-destroy.sh puts them back with cfg_restore when env/ is gone.
-# The state in the same container already holds all of these values.
+# env/ is gitignored, so it exists only where the env was deployed from. The
+# copy lets self-deploy-destroy.sh run elsewhere; the state in the same
+# container already holds these values.
 CFG_CONTAINER="ekaitfstate"
 
 _cfg_blob() {
@@ -162,9 +144,9 @@ cfg_backup() {
   fi
 }
 
-# cfg_restore <env>: writes env/<env>.tfvars(.json), the backend files and a
-# "file" certificate from ekaiterraform<env>, so it finds envs whose env_name
-# is <env>; then cfg_load. The newest copy wins if the env changed format.
+# cfg_restore <env>: restores the settings, a "file" certificate and the
+# backend files from ekaiterraform<env>. The newest copy wins if the env
+# changed format.
 cfg_restore() {
   local account="ekaiterraform$1" prefix="$1/settings" name file f dest
   name=$(_cfg_blob list "${account}" --prefix "${prefix}/settings." \

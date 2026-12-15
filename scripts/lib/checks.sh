@@ -1,9 +1,6 @@
 # shellcheck shell=bash
-# ──────────────────────────────────────────────────────────────────────────────
-# scripts/lib/checks.sh — how preflight.sh and self-deploy.sh report checks:
-# one line each, ✓ fine, ⚠ works but worth fixing, ✗ won't work.
-# CHECK_FAILURES counts the ✗ lines.
-# ──────────────────────────────────────────────────────────────────────────────
+# Check reporting: ✓ fine, ⚠ works but worth fixing, ✗ won't work (counted in
+# CHECK_FAILURES).
 
 CHECK_FAILURES=0
 

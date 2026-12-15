@@ -1,20 +1,3 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# Root outputs — three audiences:
-#
-#   1. End-state values a client actually wants to see after `terraform apply`
-#      (argocd_url/admin creds, DNS info, aks_cluster_name, region).
-#
-#   2. Values ./cicd/'s `data "terraform_remote_state" "combined"` block
-#      reads (aks_host/aks_client_certificate/..., key_vault_id, oidc_issuer_url,
-#      acr_id/acr_login_server, cluster_secret_store_name,
-#      argocd_admin_password_plaintext) — these exist here ONLY because
-#      ./cicd/ needs them; a human applying this config alone wouldn't
-#      otherwise care.
-#
-#   3. master_secret_id, read only by examples/self-deploy/root's import
-#      block (non-self-service adopts the pre-seeded master secret with it).
-# ──────────────────────────────────────────────────────────────────────────────
-
 output "argocd_url" {
   description = "ArgoCD's public URL."
   value       = "https://${local.argocd_ingress_host}"
@@ -80,9 +63,7 @@ output "argocd_namespace" {
   value       = var.argocd_namespace
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# Consumed by ./cicd/'s data "terraform_remote_state" "combined" block only
-# ═══════════════════════════════════════════════════════════════════════════
+# Read only by ./cicd/'s terraform_remote_state.
 
 output "aks_host" {
   description = "AKS API server endpoint. Read by ./cicd/providers.tf's kubernetes/kubectl provider config."
@@ -139,9 +120,7 @@ output "argocd_ingress_host" {
   value       = local.argocd_ingress_host
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# Consumed by examples/self-deploy/root's import block only
-# ═══════════════════════════════════════════════════════════════════════════
+# Read only by examples/self-deploy/root's import block.
 
 output "master_secret_id" {
   description = "Versioned ID of the pre-seeded master Key Vault secret (cicd_provider != \"none\" only, null otherwise)."

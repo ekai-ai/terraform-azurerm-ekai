@@ -4,27 +4,10 @@
 #
 # Usage:  ./scripts/init-state-backend.sh <ENV>
 #
-# What it does:
-#   1. Creates (or verifies) the resource group everything in this env lives
-#      in: ekai-saas-<ENV> -- the one piece of infrastructure Terraform never
-#      creates itself (every module reads it via a data source). A group
-#      created here is tagged ekai-managed=<env_name>.
-#   2. Creates (or verifies) a storage account: ekaiterraform<ENV>
-#      (lowercase letters + digits only, 3-24 chars total -- Azure's hard
-#      limit on storage account names. The "ekaiterraform" prefix is 13
-#      chars, so ENV can be at most 11 chars, no hyphens/underscores/
-#      uppercase).
-#   3. Creates (or verifies) a blob container inside it: ekaitfstate
-#   4. Grants the deploying principal (current `az account show` identity)
-#      Storage Blob Data Contributor on the storage account -- the azurerm
-#      backend authenticates via Azure AD by default (not an access key), so
-#      without this RBAC grant `terraform init` fails with 403 reading/
-#      writing the state blob.
-#   5. Writes two backend config files:
-#        env/backend-<ENV>.tfbackend       (combined: bootstrap+cluster+platform)
-#        env/backend-<ENV>-cicd.tfbackend
-#
-# Idempotent — safe to run multiple times; existing resources are not modified.
+# Creates (or verifies) the resource group (Terraform only reads it), the
+# ekaiterraform<env_name> storage account and its state container, grants you
+# Storage Blob Data Contributor on it, and writes env/backend-<ENV>.tfbackend
+# and env/backend-<ENV>-cicd.tfbackend. Idempotent.
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -43,19 +26,12 @@ ENV="$1"
 source "${SCRIPT_DIR}/lib/config.sh"
 # shellcheck source=lib/azure.sh
 source "${SCRIPT_DIR}/lib/azure.sh"
-# Exits if env/<ENV>.tfvars.json / env/<ENV>.tfvars is missing or invalid.
 cfg_load "${ENV}"
 REGION=$(cfg_get region)
 RESOURCE_GROUP_NAME=$(cfg_get resource_group_name)
 
-# env_name from the settings — may differ from the ENV argument (the settings
-# filename), e.g. env/acmecorp.tfvars containing env_name = "acmecorpprod".
-# cicd/providers.tf's own data "terraform_remote_state" "combined" block
-# computes the storage account name and state key from var.env_name alone
-# ("ekaiterraform${var.env_name}" / "${var.env_name}/combined.tfstate"),
-# with no access to this script's ENV argument -- diverge the two and this
-# script creates the storage account under one name while cicd's remote-state
-# read looks for a different one that doesn't exist.
+# Named from env_name, not the ENV argument: cicd/providers.tf's remote-state
+# read derives the storage account from var.env_name alone.
 ENV_PREFIX=$(cfg_get env_name)
 
 if [[ ! "${ENV_PREFIX}" =~ ^[a-z0-9]{1,11}$ ]]; then
@@ -73,9 +49,8 @@ echo "==> State storage account: ${STORAGE_ACCOUNT}"
 echo "==> State container: ${CONTAINER}"
 
 # ── Resource group ────────────────────────────────────────────────────────────
-# Tagged like self-deploy.sh's (see lib/azure.sh): only a group created here
-# carries the tag. Creating an existing group would replace its tags, so a
-# failed check stops here rather than counting as "doesn't exist".
+# Creating an existing group would replace its tags, so a failed check stops
+# here rather than counting as "doesn't exist".
 if ! RG_EXISTS=$(az group exists --name "${RESOURCE_GROUP_NAME}" -o tsv); then
   echo "ERROR: couldn't check whether resource group ${RESOURCE_GROUP_NAME} exists."
   exit 1
@@ -104,12 +79,8 @@ else
 fi
 
 # ── RBAC: Storage Blob Data Contributor for the deploying principal ──────────
-# The backend files below set use_azuread_auth, so state is read and written
-# with Azure AD, never a storage account key: the account is created with key
-# access off, and it keeps working where Azure Policy turns keys off. That
-# needs a data role -- Owner on the resource group doesn't include one. This
-# grants it to you (the container and the settings copy are created below
-# as you); self-deploy.sh grants it to the deployer SP.
+# The backend uses Azure AD auth (key access is off), which needs a data role:
+# Owner on the resource group doesn't include one.
 CALLER_OBJECT_ID=$(az ad signed-in-user show --query id -o tsv 2>/dev/null || \
   az account show --query user.name -o tsv | xargs -I{} az ad sp show --id {} --query id -o tsv 2>/dev/null || true)
 STORAGE_ACCOUNT_ID=$(az storage account show --name "${STORAGE_ACCOUNT}" --resource-group "${RESOURCE_GROUP_NAME}" --query id -o tsv)
@@ -152,8 +123,7 @@ else
 fi
 
 # ── Backend files, and a copy of the settings ─────────────────────────────────
-# The copy is what self-deploy-destroy.sh restores env/ from if it's lost
-# (lib/config.sh).
+# self-deploy-destroy.sh restores env/ from the copy if it's lost.
 ENV_DIR="${REPO_ROOT}/env"
 cfg_write_backend "${ENV}" "${RESOURCE_GROUP_NAME}" "${STORAGE_ACCOUNT}" "${ENV_PREFIX}"
 if ! cfg_backup "${STORAGE_ACCOUNT}"; then

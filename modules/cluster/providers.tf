@@ -1,10 +1,4 @@
-# Submodule note: provider "azurerm" {} and provider "azuread" {}
-# configuration blocks now live only in the root module's providers.tf (a
-# submodule cannot declare a provider configuration block of its own) — see
-# ../../providers.tf.
-#
-# required_providers is kept here too — harmless, and documents this
-# submodule's own provider requirements independent of root.
+# Providers are configured in the root module (../../providers.tf).
 
 terraform {
   required_version = "~> 1.9"

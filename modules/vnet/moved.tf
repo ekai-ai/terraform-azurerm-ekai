@@ -1,7 +1,4 @@
-# Installs from v0.1.x created all of these without count. Without these
-# blocks, adding count would make Terraform destroy and recreate the VNet --
-# and with it the cluster and the database. Safe to delete once every install
-# has applied a version with them.
+# v0.1.x installs created these without count; keeps the VNet (and with it the cluster and database) from being recreated.
 
 moved {
   from = azurerm_virtual_network.vnet

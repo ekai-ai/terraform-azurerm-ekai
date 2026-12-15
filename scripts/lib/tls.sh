@@ -1,14 +1,9 @@
 # shellcheck shell=bash
-# ──────────────────────────────────────────────────────────────────────────────
-# scripts/lib/tls.sh — checks on a TLS certificate + private key for
-# *.<dns_zone>. preflight.sh runs them on a certificate you bring, before
-# anything is created; self-deploy.sh runs them again on the secret the
-# ingresses actually use, after the deploy. Reports through lib/checks.sh,
-# which the caller sources first.
+# Checks on a TLS certificate + key for *.<dns_zone>; reports through
+# lib/checks.sh, which the caller sources first.
 #
 # Only openssl commands LibreSSL (macOS) has too, always with -inform PEM:
 # OpenSSL 3 otherwise also reads DER and PKCS#12 files, which nginx can't use.
-# ──────────────────────────────────────────────────────────────────────────────
 
 # tls_covers <certificate name> <hostname>: exact match, or a wildcard
 # covering exactly one label (*.example.com covers a.example.com, not
@@ -22,7 +17,6 @@ tls_covers() {
 }
 
 # tls_check_cert <certificate PEM file> <dns zone> <hostname>...
-# The first certificate in the file only: expiry and the names it covers.
 tls_check_cert() {
   local cert="$1" zone="$2" names name host enddate missing=()
   shift 2
@@ -55,8 +49,6 @@ tls_check_cert() {
 }
 
 # tls_check_pem <certificate PEM file> <private key PEM file> <dns zone> <hostname>...
-# The certificate file is the server certificate followed by its
-# intermediate(s), which is what nginx serves as-is.
 tls_check_pem() {
   local cert="$1" key="$2" zone="$3" tmp n
   shift 3

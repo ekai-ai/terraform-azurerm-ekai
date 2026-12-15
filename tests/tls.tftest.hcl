@@ -1,11 +1,6 @@
-# The wildcard certificate's three sources (var.tls), run against the repo
-# root with mocked cloud/cluster providers -- no Azure account or cluster
-# needed, nothing is created. Run from the repo root: terraform init &&
-# terraform test
-#
-# The runs that check outputs use command = apply (mocked): each starts from
-# the previous run's state, so switching an install letsencrypt -> key_vault
-# -> file gets exercised along the way.
+# The wildcard certificate's three sources (var.tls), against mocked
+# providers. The apply runs share state, so switching an install between
+# sources is exercised along the way.
 
 mock_provider "azurerm" {}
 mock_provider "helm" {}
@@ -16,11 +11,9 @@ mock_provider "time" {}
 
 # tls stays real: it only parses and generates certificates locally.
 
-# These tests are about what the platform module installs for each source.
-# The Azure infrastructure under it (bootstrap, cluster) is replaced by its
-# outputs: the mocked azurerm provider still validates resource IDs, which it
-# then generates at random, and Terraform before 1.11 can't override computed
-# values at plan time.
+# bootstrap and cluster are replaced by their outputs: the mocked azurerm
+# provider validates resource IDs it generates at random, and Terraform before
+# 1.11 can't override computed values at plan time.
 override_module {
   target = module.bootstrap
   outputs = {

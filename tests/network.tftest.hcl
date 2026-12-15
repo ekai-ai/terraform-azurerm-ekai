@@ -1,11 +1,7 @@
-# The network settings (var.network): the client's own VNet, the plugin mode
-# and the cluster's internal ranges. Run from the repo root: terraform init &&
-# terraform test
-#
-# The first runs check the variable's validations, with the Azure
-# infrastructure replaced by its outputs as in tls.tftest.hcl. The runs after
-# them plan modules/vnet and modules/aks on their own against mocked Azure,
-# for the checks that need the VNet's real region and ranges.
+# var.network: the client's own VNet, the plugin mode and the cluster's
+# internal ranges. Validations run against the root as in tls.tftest.hcl;
+# modules/vnet and modules/aks are planned on their own for the checks that
+# need the VNet's region and ranges.
 
 mock_provider "azurerm" {}
 mock_provider "helm" {}

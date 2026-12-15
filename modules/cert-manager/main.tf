@@ -31,23 +31,17 @@ resource "helm_release" "cert_manager" {
   ]
 }
 
-# The ClusterIssuer CRD is registered by the Helm chart's installCRDs step.
-# Kubernetes API server discovery caches take ~10-30s to reflect newly
-# registered CRDs, so the kubectl_manifest calls below would get "no kind is
-# registered" without this guard. Ported from terraform-google-ekai's
-# modules/cert_manager per explicit instruction to match GCP -- this repo's
-# cert-manager module didn't have this wait at all before.
+# API discovery takes ~10-30s to see the chart's new CRDs; without this the
+# manifests below fail with "no kind is registered".
 resource "time_sleep" "wait_for_crds" {
   create_duration = "30s"
 
   depends_on = [helm_release.cert_manager]
 }
 
-# Both issuers are always created (self-deploy.sh/self-deploy-destroy.sh get
-# apply/destroy cycled repeatedly during development — staging avoids
-# burning Let's Encrypt's production rate limit, 5 duplicate certs/week per
-# domain). var.cluster_issuer_name picks which one the wildcard Certificate
-# below actually uses; switch it to "letsencrypt-prod" for a real cutover.
+# Both issuers exist so repeated test deploys can use staging and stay under
+# Let's Encrypt's production limit (5 duplicate certs/week per domain);
+# var.cluster_issuer_name picks one.
 resource "kubectl_manifest" "cluster_issuer_staging" {
   depends_on = [
     time_sleep.wait_for_crds
@@ -126,7 +120,4 @@ spec:
 YAML
   depends_on = [kubectl_manifest.cluster_issuer_staging, kubectl_manifest.cluster_issuer_prod]
 }
-
-# Reflector, which copies this secret into the namespaces above, moved to
-# modules/reflector: the client's own certificate needs it too.
 

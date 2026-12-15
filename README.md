@@ -310,13 +310,13 @@ automatically on the first failure). Your own VNet, Key Vault and a
 resource group you shared stay; see [Resource group](#resource-group) for
 when the group itself is deleted.
 
-**Lost `env/<name>.tfvars`?** `self-deploy-destroy.sh` notices it's missing,
-asks for the Azure region it was deployed into, and rebuilds it (and its
-backend config files) straight from the Terraform state storage account
-before continuing — as long as that storage account still exists, nothing
-is actually lost. Run `./scripts/recover-tfvars.sh <name> <region>` directly
-instead if you want to check the recovered values (with a `terraform plan`)
-before trusting them with a destroy.
+**Lost `env/`?** `init-state-backend.sh` (run by `self-deploy.sh`) copies
+the settings file, and a `tls.source = "file"` certificate, into the state
+container under `<env_name>/settings/` on every run. When
+`env/<name>.tfvars(.json)` is missing, `self-deploy-destroy.sh` restores it,
+the certificate and both backend files from there before continuing. The
+copy is as current as the last `self-deploy.sh` run: re-run it after
+editing the settings by hand.
 
 By default, a destroyed Key Vault is left **soft-deleted** for Azure's
 normal 7-day window rather than purged immediately — re-running
@@ -411,7 +411,7 @@ file itself may already be fully up to date). Confirm nothing is actually
 still running, then `terraform force-unlock <lock ID>` (the ID is printed
 in the error) from whichever directory the error came from.
 
-**Lost `env/<name>.tfvars`** — see `./scripts/recover-tfvars.sh` under
+**Lost `env/<name>.tfvars`** — see "Lost `env/`?" under
 [Tearing down](#tearing-down).
 
 ## Using this as a Terraform Registry module

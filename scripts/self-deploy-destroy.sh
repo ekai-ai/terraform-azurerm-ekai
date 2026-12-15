@@ -41,8 +41,7 @@
 # Each destructive stage has its own confirmation — say no to any of them and
 # the rest still runs. Safe to re-run if it fails partway.
 #
-# Requires: az, terraform, jq, dig, python3 (the last only if env/<ENV>.tfvars
-# needs recovering via recover-tfvars.sh).
+# Requires: az, terraform, jq, dig.
 # ──────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -55,10 +54,7 @@ if [[ $# -lt 1 ]]; then
 fi
 ENV="$1"
 
-# Checked before the recovery block below, not after -- recover-tfvars.sh
-# (which this script may call next) needs python3 on top of this script's
-# own az/terraform/jq/dig, so this has to cover both before either runs.
-for bin in az terraform jq dig python3; do
+for bin in az terraform jq dig; do
   command -v "$bin" >/dev/null 2>&1 || { echo "ERROR: '$bin' is required but not installed."; exit 1; }
 done
 
@@ -71,22 +67,9 @@ SETTINGS_RC=0
 cfg_file_for "${ENV}" >/dev/null || SETTINGS_RC=$?
 [[ ${SETTINGS_RC} -eq 2 ]] && exit 1
 if [[ ${SETTINGS_RC} -eq 1 ]]; then
-  TFVARS="${REPO_ROOT}/env/${ENV}.tfvars"
-  echo "==> No settings for ${ENV} in env/ -- attempting to recover ${TFVARS} from Terraform state."
-  read -rp "Azure region this env was deployed into: " RECOVER_REGION </dev/tty
-  if [[ -z "${RECOVER_REGION}" ]]; then
-    echo "ERROR: region is required to recover ${TFVARS}."
-    exit 1
-  fi
-  "${SCRIPT_DIR}/recover-tfvars.sh" "${ENV}" "${RECOVER_REGION}"
-  if [[ ! -f "${TFVARS}" ]]; then
-    echo "ERROR: recovery failed -- ${TFVARS} still doesn't exist."
-    exit 1
-  fi
-  echo
-  echo "⚠ Recovered ${TFVARS} from state. Its values weren't verified against a"
-  echo "  plan first (see recover-tfvars.sh's own note on why that matters) --"
-  echo "  proceeding anyway since this is a destroy, not an apply."
+  echo "==> No settings for ${ENV} in env/ -- restoring the copy kept in its state storage account."
+  cfg_restore "${ENV}" || exit 1
+  echo "✓ Restored $(basename "${CFG_FILE}") and the backend files."
   echo
 fi
 

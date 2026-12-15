@@ -128,7 +128,6 @@ scripts/
   self-deploy-destroy.sh     # both terraform destroys + optional cleanup
   preflight.sh               # read-only settings + certificate checks, run first by self-deploy.sh
   init-state-backend.sh      # creates the Terraform state storage account + both backend configs
-  recover-tfvars.sh          # rebuilds a lost env/<name>.tfvars from Terraform state
   lib/config.sh              # reads env/<name>.tfvars(.json) through `terraform console`: defaults and validations included
   lib/checks.sh              # the ✓ / ⚠ / ✗ lines preflight.sh and self-deploy.sh print
   lib/tls.sh                 # certificate checks shared by preflight.sh and self-deploy.sh

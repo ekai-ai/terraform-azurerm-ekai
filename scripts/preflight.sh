@@ -146,8 +146,7 @@ check_resource_group() {
       else
         check_ok "resource group ${rg} already holds this env's Terraform state (a re-run)"
       fi
-      # The custom role is only there if an earlier run had the setting --
-      # e.g. settings rebuilt by recover-tfvars.sh, which can't know it.
+      # The custom role is only there if an earlier run had the setting.
       if ! cfg_bool shared_resource_group &&
         [[ -n "$(az role definition list --subscription "${sub}" --name "$(deployer_role_name "${env}")" --scope "/subscriptions/${sub}/resourceGroups/${rg}" --query '[0].name' -o tsv 2>/dev/null)" ]]; then
         check_warn "an earlier deploy of this env had shared_resource_group = true, and now it isn't set: this run gives the deployer Owner on all of ${rg}. If the group is still shared, set shared_resource_group = true again."

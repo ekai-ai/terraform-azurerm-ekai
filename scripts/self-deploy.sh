@@ -323,9 +323,8 @@ if cfg_bool shared_resource_group; then
   echo "✓ ${SP_NAME} can manage the resource types Ekai creates in ${RESOURCE_GROUP_NAME} and assign the roles Terraform assigns -- not Owner."
 else
   # The custom role is only there if an earlier run had
-  # shared_resource_group = true. Settings rebuilt by recover-tfvars.sh
-  # can't know that, so widening to Owner on what may still be a shared
-  # group takes an explicit yes.
+  # shared_resource_group = true. Widening to Owner on what may still be a
+  # shared group takes an explicit yes.
   SHARED_BEFORE=""
   if [[ -n "$(az role definition list --name "${DEPLOYER_ROLE_NAME}" --scope "${RG_ID}" --query '[0].name' -o tsv 2>/dev/null)" ]]; then
     SHARED_BEFORE=1

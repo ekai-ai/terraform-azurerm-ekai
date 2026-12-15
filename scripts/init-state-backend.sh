@@ -66,7 +66,7 @@ if [[ ! "${ENV_PREFIX}" =~ ^[a-z0-9]{1,11}$ ]]; then
 fi
 
 STORAGE_ACCOUNT="ekaiterraform${ENV_PREFIX}"
-CONTAINER="ekaitfstate"
+CONTAINER="${CFG_CONTAINER}"
 
 echo "==> Resource group: ${RESOURCE_GROUP_NAME} (region: ${REGION})"
 echo "==> State storage account: ${STORAGE_ACCOUNT}"
@@ -108,8 +108,8 @@ fi
 # with Azure AD, never a storage account key: the account is created with key
 # access off, and it keeps working where Azure Policy turns keys off. That
 # needs a data role -- Owner on the resource group doesn't include one. This
-# grants it to you (the container is created below, and recover-tfvars.sh
-# reads state as you); self-deploy.sh grants it to the deployer SP.
+# grants it to you (the container and the settings copy are created below
+# as you); self-deploy.sh grants it to the deployer SP.
 CALLER_OBJECT_ID=$(az ad signed-in-user show --query id -o tsv 2>/dev/null || \
   az account show --query user.name -o tsv | xargs -I{} az ad sp show --id {} --query id -o tsv 2>/dev/null || true)
 STORAGE_ACCOUNT_ID=$(az storage account show --name "${STORAGE_ACCOUNT}" --resource-group "${RESOURCE_GROUP_NAME}" --query id -o tsv)
@@ -151,24 +151,16 @@ else
   fi
 fi
 
-# ── Write backend config files ────────────────────────────────────────────────
+# ── Backend files, and a copy of the settings ─────────────────────────────────
+# The copy is what self-deploy-destroy.sh restores env/ from if it's lost
+# (lib/config.sh).
 ENV_DIR="${REPO_ROOT}/env"
-
-cat > "${ENV_DIR}/backend-${ENV}.tfbackend" <<EOF
-resource_group_name  = "${RESOURCE_GROUP_NAME}"
-storage_account_name = "${STORAGE_ACCOUNT}"
-container_name       = "${CONTAINER}"
-key                  = "${ENV_PREFIX}/combined.tfstate"
-use_azuread_auth     = true
-EOF
-
-cat > "${ENV_DIR}/backend-${ENV}-cicd.tfbackend" <<EOF
-resource_group_name  = "${RESOURCE_GROUP_NAME}"
-storage_account_name = "${STORAGE_ACCOUNT}"
-container_name       = "${CONTAINER}"
-key                  = "${ENV_PREFIX}/cicd.tfstate"
-use_azuread_auth     = true
-EOF
+cfg_write_backend "${ENV}" "${RESOURCE_GROUP_NAME}" "${STORAGE_ACCOUNT}" "${ENV_PREFIX}"
+if ! cfg_backup "${STORAGE_ACCOUNT}"; then
+  echo "ERROR: couldn't copy ${CFG_FILE} into ${STORAGE_ACCOUNT}/${CONTAINER}."
+  exit 1
+fi
+echo "==> Settings copied to ${STORAGE_ACCOUNT}/${CONTAINER}/${ENV_PREFIX}/settings/."
 
 echo ""
 echo "✓ Done. Backend files written to ${ENV_DIR}/backend-${ENV}.tfbackend and backend-${ENV}-cicd.tfbackend"

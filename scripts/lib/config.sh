@@ -122,3 +122,69 @@ cfg_path() {
     echo "${REPO_ROOT}/${p}"
   fi
 }
+
+# ── A copy of the settings next to the state ─────────────────────────────────
+# env/ is gitignored and holds secrets, so it exists only where the env was
+# deployed from. init-state-backend.sh copies the settings (and a tls.source =
+# "file" certificate) into the state container on every run, and
+# self-deploy-destroy.sh puts them back with cfg_restore when env/ is gone.
+# The state in the same container already holds all of these values.
+CFG_CONTAINER="ekaitfstate"
+
+_cfg_blob() {
+  az storage blob "$1" --account-name "$2" --container-name "${CFG_CONTAINER}" --auth-mode login --only-show-errors "${@:3}"
+}
+
+# cfg_write_backend <env> <resource_group> <storage_account> <env_name>
+cfg_write_backend() {
+  local state
+  for state in combined cicd; do
+    cat >"${REPO_ROOT}/env/backend-$1$([[ ${state} == cicd ]] && echo -cicd).tfbackend" <<EOT
+resource_group_name  = "$2"
+storage_account_name = "$3"
+container_name       = "${CFG_CONTAINER}"
+key                  = "$4/${state}.tfstate"
+use_azuread_auth     = true
+EOT
+  done
+}
+
+# cfg_backup <storage_account>, after cfg_load.
+cfg_backup() {
+  local prefix f ext=tfvars
+  prefix="$(cfg_get env_name)/settings"
+  [[ "${CFG_FILE}" == *.json ]] && ext=tfvars.json
+  _cfg_blob upload "$1" --name "${prefix}/settings.${ext}" --file "${CFG_FILE}" --overwrite >/dev/null || return 1
+  if [[ "$(cfg_get tls.source)" == "file" ]]; then
+    for f in cert_file key_file; do
+      _cfg_blob upload "$1" --name "${prefix}/tls/${f}" --file "$(cfg_path "tls.${f}")" --overwrite >/dev/null || return 1
+    done
+  fi
+}
+
+# cfg_restore <env>: writes env/<env>.tfvars(.json), the backend files and a
+# "file" certificate from ekaiterraform<env>, so it finds envs whose env_name
+# is <env>; then cfg_load. The newest copy wins if the env changed format.
+cfg_restore() {
+  local account="ekaiterraform$1" prefix="$1/settings" name file f dest
+  name=$(_cfg_blob list "${account}" --prefix "${prefix}/settings." \
+    --query 'sort_by([], &properties.lastModified)[-1].name' -o tsv) || return 1
+  if [[ -z "${name}" ]]; then
+    echo "ERROR: no copy of the settings in ${account}/${CFG_CONTAINER}/${prefix}/. init-state-backend.sh" >&2
+    echo "  puts it there; this env hasn't been deployed since that was added." >&2
+    return 1
+  fi
+  file="${REPO_ROOT}/env/$1.${name##*/settings.}"
+  mkdir -p "${REPO_ROOT}/env"
+  (umask 077 && _cfg_blob download "${account}" --name "${name}" --file "${file}" >/dev/null) || return 1
+  cfg_load "$1"
+  if [[ "$(cfg_get tls.source)" == "file" ]]; then
+    for f in cert_file key_file; do
+      dest=$(cfg_path "tls.${f}")
+      [[ -f "${dest}" ]] && continue
+      mkdir -p "$(dirname "${dest}")" || return 1
+      (umask 077 && _cfg_blob download "${account}" --name "${prefix}/tls/${f}" --file "${dest}" >/dev/null) || return 1
+    done
+  fi
+  cfg_write_backend "$1" "$(cfg_get resource_group_name)" "${account}" "$1"
+}

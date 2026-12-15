@@ -2,7 +2,9 @@ locals {
   overlay = var.network.plugin_mode == "overlay"
 
   # The ranges the cluster uses inside itself, which must not overlap the
-  # VNet; and the ranges AKS refuses for those and for the VNet.
+  # VNet; and the ranges AKS refuses for those and for the VNet, listed under
+  # Prerequisites in https://learn.microsoft.com/en-us/azure/aks/configure-kubenet
+  # (link-local, two ranges AKS uses internally, and TEST-NET-1).
   cluster_ranges      = compact([var.network.service_cidr, local.overlay ? var.network.pod_cidr : ""])
   aks_reserved_ranges = ["169.254.0.0/16", "172.30.0.0/16", "172.31.0.0/16", "192.0.2.0/24"]
   range_pairs = concat(

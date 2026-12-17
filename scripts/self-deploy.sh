@@ -349,11 +349,16 @@ fi
 # creates or updates the server can manage that zone.
 PG_DNS_ZONE_ID=$(cfg_get network.postgres_private_dns_zone_id)
 PG_DNS_ZONE_SCOPE=""
+# Set when the zone is in another subscription, which the sweep then checks too.
+PG_DNS_ZONE_SUB=""
 if [[ -n "${PG_DNS_ZONE_ID}" ]]; then
   if [[ "$(azure_name_key "$(cut -d/ -f3,5 <<<"${PG_DNS_ZONE_ID}")")" == "$(azure_name_key "${SUBSCRIPTION_ID}/${RESOURCE_GROUP_NAME}")" ]]; then
     echo "==> network.postgres_private_dns_zone_id is in ${RESOURCE_GROUP_NAME} -- ${SP_NAME}'s role there covers it."
   else
     PG_DNS_ZONE_SCOPE="${PG_DNS_ZONE_ID}"
+    if [[ "$(azure_name_key "$(cut -d/ -f3 <<<"${PG_DNS_ZONE_ID}")")" != "$(azure_name_key "${SUBSCRIPTION_ID}")" ]]; then
+      PG_DNS_ZONE_SUB=$(cut -d/ -f3 <<<"${PG_DNS_ZONE_ID}")
+    fi
     echo "==> network.postgres_private_dns_zone_id -- letting ${SP_NAME} add PostgreSQL's record to ${PG_DNS_ZONE_ID##*/}..."
     if ! assign_role "${SP_OBJECT_ID}" "Private DNS Zone Contributor" "${PG_DNS_ZONE_ID}"; then
       echo "ERROR: couldn't grant ${SP_NAME} Private DNS Zone Contributor on ${PG_DNS_ZONE_ID}."
@@ -571,7 +576,7 @@ terraform init -upgrade -reconfigure -backend-config="../../../env/backend-${ENV
 migrate_kubectl_provider
 plan_and_apply root
 # As your own login: the deployer SP can't remove its own role assignments.
-if ! (export AZURE_CONFIG_DIR="${ADMIN_AZURE_CONFIG_DIR}" && sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV_NAME}")" "${KEEP_RBAC_SCOPES}" "${KEEP_JOIN_SCOPE}" "${PG_DNS_ZONE_SCOPE}"); then
+if ! (export AZURE_CONFIG_DIR="${ADMIN_AZURE_CONFIG_DIR}" && sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV_NAME}")" "${KEEP_RBAC_SCOPES}" "${KEEP_JOIN_SCOPE}" "${PG_DNS_ZONE_SCOPE}" "${PG_DNS_ZONE_SUB}"); then
   echo "⚠ Couldn't check ${SP_NAME} for grants an earlier run made outside ${RESOURCE_GROUP_NAME}; nothing was removed."
 fi
 remove_legacy_minio_settings "$(terraform output -raw key_vault_name)" "$(terraform output -raw secrets_name)"

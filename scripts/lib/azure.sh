@@ -84,14 +84,25 @@ remove_role() {
 }
 
 # sweep_grants <object id> <join role name> <RBAC admin scopes to keep>
-# <join role scope to keep> [<DNS zone scope to keep>]: removes those three
-# roles' assignments at any other scope, left by an earlier run's settings.
-# Scopes are newline-separated. Only the current subscription is looked at.
+# <join role scope to keep> [<DNS zone scope to keep>] [<DNS zone's
+# subscription>]: removes those three roles' assignments at any other scope,
+# left by an earlier run's settings. Scopes are newline-separated. The current
+# subscription is looked at, and for Private DNS Zone Contributor alone also
+# the DNS zone's subscription, when given (pass it only if it's another one).
 sweep_grants() {
-  local sp="$1" join_role="$2" keep_rbac="$3" keep_join="$4" keep_zone="${5:-}" rows id scope role keep
+  local sp="$1" join_role="$2" keep_rbac="$3" keep_join="$4" keep_zone="${5:-}" zone_sub="${6:-}" rows more id scope role keep
   rows=$(az role assignment list --assignee-object-id "${sp}" --all \
     --query "[?roleDefinitionName=='Role Based Access Control Administrator' || roleDefinitionName=='Private DNS Zone Contributor' || roleDefinitionName=='${join_role}'].[id, scope, roleDefinitionName]" \
     -o tsv 2>/dev/null) || return 1
+  if [[ -n "${zone_sub}" ]]; then
+    more=$(az role assignment list --assignee-object-id "${sp}" --all --subscription "${zone_sub}" \
+      --query "[?roleDefinitionName=='Private DNS Zone Contributor'].[id, scope, roleDefinitionName]" \
+      -o tsv 2>/dev/null) || return 1
+    # Only that subscription's own: one above it (a management group) is
+    # listed from the current subscription too.
+    more=$(awk -v p="/subscriptions/${zone_sub}/" 'index(tolower($0), tolower(p)) == 1' <<<"${more}")
+    rows+=$'\n'"${more}"
+  fi
   while IFS=$'\t' read -r id scope role; do
     [[ -n "${id}" ]] || continue
     keep="${keep_rbac}"

@@ -186,9 +186,10 @@ if [[ -n "${VNET_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "${VNET_RG}")
   fi
 fi
 
-# Removed by scope: the sweep below only sees this subscription, and the zone
-# can be in another.
+# Removed by scope, so a failed sweep below doesn't leave it.
 PG_DNS_ZONE_ID=$(cfg_get network.postgres_private_dns_zone_id)
+PG_DNS_ZONE_SUB=$(cut -d/ -f3 <<<"${PG_DNS_ZONE_ID}")
+[[ "$(azure_name_key "${PG_DNS_ZONE_SUB}")" == "$(azure_name_key "${SUBSCRIPTION_ID}")" ]] && PG_DNS_ZONE_SUB=""
 if [[ -n "${PG_DNS_ZONE_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "$(cut -d/ -f3,5 <<<"${PG_DNS_ZONE_ID}")")" != "$(azure_name_key "${SUBSCRIPTION_ID}/${RESOURCE_GROUP_NAME}")" ]]; then
   echo
   if remove_role "${SP_OBJECT_ID}" "Private DNS Zone Contributor" "${PG_DNS_ZONE_ID}"; then
@@ -200,9 +201,10 @@ if [[ -n "${PG_DNS_ZONE_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "$(cut
 fi
 
 # Anything else of the same kinds still assigned to the SP comes from an
-# earlier run's settings (another certificate, another VNet or DNS zone).
+# earlier run's settings (another certificate, another VNet or DNS zone; DNS
+# zones also in the current zone's subscription).
 if [[ -n "${SP_OBJECT_ID}" ]]; then
-  if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV_NAME}")" "$(if cfg_bool shared_resource_group; then echo "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}"; fi)" ""; then
+  if ! sweep_grants "${SP_OBJECT_ID}" "$(network_join_role_name "${ENV_NAME}")" "$(if cfg_bool shared_resource_group; then echo "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RESOURCE_GROUP_NAME}"; fi)" "" "" "${PG_DNS_ZONE_SUB}"; then
     echo "⚠ Couldn't check ${SP_NAME} for grants left from earlier runs."
   fi
 fi

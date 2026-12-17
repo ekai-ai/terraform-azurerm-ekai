@@ -1,13 +1,5 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# cicd — separate apply/state from the combined bootstrap+cluster+platform
-# root one directory up (see ../main.tf's file header for the full reasoning).
-# In short: the argocd Terraform provider's `password` field must be a value
-# Terraform already knows before apply — it cannot be a same-apply managed
-# resource attribute. module.platform's freshly-generated ArgoCD admin
-# password (self-service) is exactly such an attribute, so this apply has to
-# run separately, AFTER the combined one has already finished and written
-# that password to state.
-# ──────────────────────────────────────────────────────────────────────────────
+# Separate apply from ../ because the argocd provider's password must be known
+# before apply (see ../main.tf).
 
 module "cicd" {
   source = "../modules/cicd"
@@ -33,15 +25,13 @@ module "cicd" {
   aws_ecr_access_key_id     = var.aws_ecr_access_key_id
   aws_ecr_secret_access_key = var.aws_ecr_secret_access_key
 
-  existing_image_registry_base_url = var.existing_image_registry_base_url
-  helm_chart_repo_url              = var.helm_chart_repo_url
+  existing_image_registry_base_url = coalesce(var.existing_image_registry_base_url, "public.ecr.aws/s7m9t1b0")
+  helm_chart_repo_url              = coalesce(var.helm_chart_repo_url, "public.ecr.aws/s7m9t1b0/ekai-helm")
   helm_chart_version               = var.helm_chart_version
   image_tag                        = var.image_tag
   ingress_class_name               = var.ingress_class_name
   shared_service_account_name      = var.shared_service_account_name
 
-  # formerly `data "terraform_remote_state" "cluster"` / "platform" in the
-  # original 04-cicd/main.tf — now reads the combined root's state instead
   aks_cluster_name          = data.terraform_remote_state.combined.outputs.aks_cluster_name
   acr_id                    = data.terraform_remote_state.combined.outputs.acr_id
   acr_login_server          = data.terraform_remote_state.combined.outputs.acr_login_server

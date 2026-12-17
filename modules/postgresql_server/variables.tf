@@ -18,6 +18,12 @@ variable "subnet_id" {
   type        = string
 }
 
+variable "private_dns_zone_id" {
+  description = "An existing private DNS zone for the server's address (null: create one here and link it to vnet_id)."
+  type        = string
+  default     = null
+}
+
 variable "vnet_id" {
   description = "ID of the VNet, used for the private DNS zone VNet link."
   type        = string

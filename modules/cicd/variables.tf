@@ -6,15 +6,18 @@
 # ────────────────────────────────────────────────────────────────────────────
 
 variable "env_name" {
-  type = string
+  description = "Environment slug (e.g. client1, qa, prod). Used in resource names and tags."
+  type        = string
 }
 
 variable "region" {
-  type = string
+  description = "Azure region (e.g. northeurope). Must match the resource group's region."
+  type        = string
 }
 
 variable "resource_group_name" {
-  type = string
+  description = "Pre-existing resource group (created out-of-band by scripts/init-state-backend.sh)."
+  type        = string
 }
 
 variable "secrets_name" {
@@ -28,11 +31,13 @@ variable "namespace" {
 }
 
 variable "dns_zone" {
-  type = string
+  description = "DNS zone for this env (e.g. client1.ekai.ai)."
+  type        = string
 }
 
 variable "tls_name" {
-  type = string
+  description = "Name of the Kubernetes Secret holding the wildcard TLS certificate, which reflector copies into the app and ArgoCD namespaces."
+  type        = string
 }
 
 variable "cicd_provider" {
@@ -62,19 +67,23 @@ variable "cicd_provider" {
 # root module — nothing to set in tfvars for these.
 
 variable "aks_cluster_name" {
-  type = string
+  description = "AKS cluster name (github_actions only: the CI module looks the cluster up by it)."
+  type        = string
 }
 
 variable "acr_id" {
-  type = string
+  description = "ID of the ACR the CD workflows push to (github_actions only)."
+  type        = string
 }
 
 variable "acr_login_server" {
-  type = string
+  description = "Login server of that ACR (e.g. <name>.azurecr.io)."
+  type        = string
 }
 
 variable "key_vault_id" {
-  type = string
+  description = "ID of the Key Vault holding the master secret."
+  type        = string
 }
 
 variable "oidc_issuer_url" {
@@ -83,7 +92,8 @@ variable "oidc_issuer_url" {
 }
 
 variable "cluster_secret_store_name" {
-  type = string
+  description = "ESO ClusterSecretStore the app's ExternalSecret reads from."
+  type        = string
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -91,26 +101,31 @@ variable "cluster_secret_store_name" {
 # ═══════════════════════════════════════════════════════════════════════════
 
 variable "github_owner" {
-  type    = string
-  default = ""
+  description = "GitHub org/user that owns the application and manifests repositories (github_actions only)."
+  type        = string
+  default     = ""
 }
 
 variable "manifests_reponame" {
-  type    = string
-  default = "deployment-files"
+  description = "Name of the Kubernetes manifests repository (github_actions only)."
+  type        = string
+  default     = "deployment-files"
 }
 
 variable "manifests_branch" {
-  type    = string
-  default = ""
+  description = "Branch of the manifests repository that ArgoCD syncs from and workflows commit image updates to (github_actions only)."
+  type        = string
+  default     = ""
 }
 
 variable "manifests_path" {
-  type    = string
-  default = "manifest-files"
+  description = "Path inside the manifests repo where service YAMLs live (github_actions only)."
+  type        = string
+  default     = "manifest-files"
 }
 
 variable "cd_repos" {
+  description = "Application repos to generate GitHub Actions CD workflows, ACR auth secrets and federated Entra credentials for (github_actions only)."
   type = list(object({
     name            = string
     reponame        = string
@@ -123,6 +138,7 @@ variable "cd_repos" {
 }
 
 variable "registries" {
+  description = "Container registries the CD workflows push images to (github_actions only). DockerHub and AWS ECR only get GitHub secrets."
   type = object({
     azure = object({ enabled = bool })
     dockerhub = object({
@@ -143,27 +159,31 @@ variable "registries" {
 }
 
 variable "dockerhub_username" {
-  type      = string
-  default   = ""
-  sensitive = true
+  description = "DockerHub username for `docker login` (only used when registries.dockerhub.enabled)."
+  type        = string
+  default     = ""
+  sensitive   = true
 }
 
 variable "dockerhub_token" {
-  type      = string
-  default   = ""
-  sensitive = true
+  description = "DockerHub access token (only used when registries.dockerhub.enabled)."
+  type        = string
+  default     = ""
+  sensitive   = true
 }
 
 variable "aws_ecr_access_key_id" {
-  type      = string
-  default   = ""
-  sensitive = true
+  description = "AWS access key ID used by the workflow to authenticate to ECR (only used when registries.aws_ecr.enabled)."
+  type        = string
+  default     = ""
+  sensitive   = true
 }
 
 variable "aws_ecr_secret_access_key" {
-  type      = string
-  default   = ""
-  sensitive = true
+  description = "AWS secret access key used by the workflow to authenticate to ECR (only used when registries.aws_ecr.enabled)."
+  type        = string
+  default     = ""
+  sensitive   = true
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -195,8 +215,9 @@ variable "image_tag" {
 }
 
 variable "ingress_class_name" {
-  type    = string
-  default = "nginx"
+  description = "IngressClass of the app's ingress."
+  type        = string
+  default     = "nginx"
 }
 
 variable "shared_service_account_name" {
@@ -206,6 +227,7 @@ variable "shared_service_account_name" {
 }
 
 variable "tags" {
-  type    = map(string)
-  default = {}
+  description = "Common tags. Layer-specific tags are merged on top."
+  type        = map(string)
+  default     = {}
 }

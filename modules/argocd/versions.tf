@@ -1,9 +1,6 @@
-# Required because the kubectl provider is not in the default registry
-# namespace. Terraform must know to fetch `alekc/kubectl` (not
-# `hashicorp/kubectl`) -- same fix as modules/cert-manager and
-# modules/external_secrets.
+# kubectl isn't in the hashicorp namespace; without this Terraform looks for hashicorp/kubectl.
 terraform {
-  required_version = ">= 1.5"
+  required_version = "~> 1.9"
 
   required_providers {
     kubectl = {

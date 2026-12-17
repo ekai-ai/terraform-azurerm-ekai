@@ -1,12 +1,6 @@
-# ──────────────────────────────────────────────────────────────────────────
-# platform submodule — Helm releases + cluster manifests
-# Depends on the cluster submodule (wired by the root module — module
-# outputs instead of terraform_remote_state reads, since this is now one
-# apply/one state).
-# ──────────────────────────────────────────────────────────────────────────
-
 locals {
   self_service = var.cicd_provider == "none"
+  letsencrypt  = var.tls.source == "letsencrypt"
 
   common_tags = merge(var.tags, {
     env       = var.env_name
@@ -15,13 +9,8 @@ locals {
   })
 }
 
-# ── ArgoCD admin password — self-service generates it directly; otherwise
-#    read from the master Key Vault secret (var.argocd_admin_password_hashed,
-#    passed in from tfvars). Read from terraform_data below, not bcrypt()
-#    directly -- bcrypt() generates a fresh random salt on every single call,
-#    so a plain local would produce a DIFFERENT hash on every plan/apply even
-#    though the underlying password never changes, making ArgoCD's admin
-#    secret look "modified" forever. ─────────────────────────────────────
+# bcrypt() salts randomly on every call, so the hash is pinned in
+# terraform_data; a plain local would change ArgoCD's admin secret every plan.
 resource "random_password" "argocd_admin" {
   count   = local.self_service ? 1 : 0
   length  = 24
@@ -41,13 +30,16 @@ locals {
   argocd_admin_password_hashed = local.self_service ? terraform_data.argocd_admin_password_hashed[0].output : var.argocd_admin_password_hashed
 }
 
-# ── nginx-ingress (provides cluster LB IP for everything else) ──────────────
 module "nginx_ingress" {
-  source = "../nginx_ingress"
+  source        = "../nginx_ingress"
+  chart_version = var.charts.ingress_nginx
 }
 
-# ── cert-manager (DNS01 via Azure DNS Contributor UAMI) ─────────────────────
+# Both TLS sources produce the same secret (var.tls_name), which reflector
+# copies into the app and ArgoCD namespaces.
 module "cert-manager" {
+  count = local.letsencrypt ? 1 : 0
+
   source              = "../cert-manager"
   resource_group_name = var.resource_group_name
   subscription_id     = var.subscription_id
@@ -55,23 +47,43 @@ module "cert-manager" {
   dns_zone            = var.dns_zone
   tls_name            = var.tls_name
   namespace           = var.namespace
+  argocd_namespace    = var.argocd_namespace
   acme_email          = var.acme_email
   cluster_issuer_name = var.cluster_issuer_name
+  chart_version       = var.charts.cert_manager
   depends_on          = [module.nginx_ingress]
 }
 
-# ── Reloader — auto-restart pods when their Secret/ConfigMap changes ───────
-# Without this, env-var updates pushed to Azure KV → ESO-synced K8s Secrets
-# wouldn't propagate to running pods until manual `kubectl rollout restart`.
-# Reloader watches Secret changes globally and triggers rollouts on
-# Deployments annotated with `reloader.stakater.com/auto: "true"`.
+module "tls_secret" {
+  count = local.letsencrypt ? 0 : 1
+
+  source                     = "../tls_secret"
+  certificate_source         = var.tls.source
+  tls_name                   = var.tls_name
+  target_namespaces          = [var.namespace, var.argocd_namespace]
+  certificate_pem            = try(var.tls_certificate.certificate_pem, null)
+  private_key_pem            = try(var.tls_certificate.private_key_pem, null)
+  key_vault_id               = var.tls.key_vault_id
+  key_vault_certificate_name = var.tls.key_vault_certificate_name
+  eso_principal_id           = var.eso_principal_id
+  tenant_id                  = var.tenant_id
+  depends_on                 = [module.external_secrets]
+}
+
+module "reflector" {
+  source        = "../reflector"
+  chart_version = var.charts.reflector
+  depends_on    = [module.nginx_ingress]
+}
+
+# Restarts annotated Deployments when their ESO-synced Secrets change, so Key
+# Vault updates reach running pods without a manual rollout.
 module "reloader" {
   source        = "../reloader"
   chart_version = var.reloader_chart_version
   depends_on    = [module.nginx_ingress]
 }
 
-# ── External Secrets Operator (Helm + ClusterSecretStore) ───────────────────
 module "external_secrets" {
   source                      = "../external_secrets"
   workload_identity_client_id = var.eso_app_client_id
@@ -81,19 +93,17 @@ module "external_secrets" {
   depends_on                  = [module.nginx_ingress]
 }
 
-# ── ArgoCD ──────────────────────────────────────────────────────────────────
 module "argocd" {
   source                       = "../argocd"
   argocd_admin_password_hashed = local.argocd_admin_password_hashed
   argocd_ingress_host          = var.argocd_ingress_host
   argocd_namespace             = var.argocd_namespace
   tls_name                     = var.tls_name
-  depends_on                   = [module.nginx_ingress, module.cert-manager]
+  chart_version                = var.charts.argo_cd
+  image_updater_chart_version  = var.charts.argocd_image_updater
+  depends_on                   = [module.nginx_ingress, module.cert-manager, module.tls_secret]
 }
 
-# ── Redis (Bitnami's own image -- no ACR mirror needed, see modules/redis's
-#    file header for why the redis-stack-server image-swap approach this
-#    used to need mirroring for was dropped entirely) ───────────────────────
 module "redis" {
   source                 = "../redis"
   redis_namespace        = var.redis_namespace
@@ -106,14 +116,7 @@ module "redis" {
   depends_on             = [module.nginx_ingress]
 }
 
-# ── Neo4j (community edition, in-cluster) ───────────────────────────────────
-# The ekai-saas chart's ERD/KEDA features need this (same as Redis above) --
-# ported from terraform-google-ekai's modules/neo4j per explicit instruction
-# to match GCP. Always deployed, no enable/disable toggle, same as Redis
-# already behaves in this repo (AWS/GCP gate both behind separate
-# enable_redis/enable_neo4j variables; this repo never had that toggle for
-# Redis either, so Neo4j follows the same existing convention instead of
-# introducing a new one).
+# The ekai-saas chart's ERD/KEDA features need Neo4j.
 module "neo4j" {
   source = "../neo4j"
 
@@ -129,29 +132,13 @@ module "neo4j" {
   depends_on = [module.nginx_ingress]
 }
 
-# ── KEDA ──────────────────────────────────────────────────────────────────
-# NOT installed here, unlike terraform-aws-ekai/terraform-google-ekai's
-# platform modules (which both install their own helm_release.keda) --
-# confirmed LIVE (real apply against a real AKS cluster) that AKS already
-# runs KEDA as a native managed add-on whenever
-# workload_autoscaler_profile.keda_enabled = true is set on the cluster
-# (see modules/aks/main.tf -- already true in the original
-# devops/azure-terraform source, before this repo existed). A second,
-# separately-Helm-installed KEDA collides with AKS's own
-# "aks-managed-keda" release over cluster-scoped CRDs
-# (cloudeventsources.eventing.keda.sh, etc.) and fails outright:
-# "CustomResourceDefinition ... exists and cannot be imported ... current
-# value is 'aks-managed-keda'". EKS/GKE have no equivalent native
-# integration, which is why AWS/GCP's self-service distros need to install
-# KEDA themselves -- Azure's own managed add-on already covers the same
-# ekai-saas chart ScaledObject use case with nothing further needed here.
+# KEDA is not installed here: AKS runs it as a managed add-on
+# (keda_enabled in modules/aks), and a Helm-installed copy fails on the
+# add-on's CRDs ("exists and cannot be imported ... 'aks-managed-keda'").
 
-# ── Master Key Vault secret — self-service: nothing to adopt, Terraform
-#    creates it fresh. Non-self-service: the client pre-populates this secret
-#    (see modules/cluster's file header for the two-step-apply note this now
-#    requires) with DB credentials + argocd_admin_password_plain +
-#    github_token/username/email; read those below, deploy the platform,
-#    then write back the merged secret with platform-derived values added.
+# Non-self-service: the client pre-seeds the master secret (DB credentials,
+# argocd_admin_password_plain, github_*); it's read here and written back
+# with the platform-derived values merged in.
 data "azurerm_key_vault_secret" "db_credentials" {
   count        = local.self_service ? 0 : 1
   name         = var.secrets_name
@@ -162,11 +149,9 @@ locals {
   master_creds                = local.self_service ? {} : jsondecode(data.azurerm_key_vault_secret.db_credentials[0].value)
   argocd_admin_password_plain = local.self_service ? random_password.argocd_admin[0].result : local.master_creds["argocd_admin_password_plain"]
 
-  # Keys an earlier version of this module wrote while MinIO was still
-  # deployed. master_creds is read back from the existing secret on every
-  # apply, so without this filter they'd stay in it forever. EKAI_BUCKET is
-  # only dropped while USE_MINIO is still "true" -- once it's "false" the
-  # client may have set it to a real bucket on purpose.
+  # Drops the MinIO keys older versions wrote, which would otherwise be read
+  # back and kept forever. EKAI_BUCKET only while USE_MINIO is still "true":
+  # after that the client may have set it to a real bucket.
   master_creds_without_minio = {
     for k, v in local.master_creds : k => v
     if !contains(["MINIO_ENDPOINT_URL", "MINIO_ACCESS_KEY", "MINIO_SECRET_ACCESS_KEY"], k)
@@ -174,44 +159,29 @@ locals {
   }
 }
 
-# ── Self-service only: every value a fresh install needs that Terraform can
-# generate or derive for certain. Mirrors terraform-google-ekai's
-# modules/cicd/main.tf generation locals almost exactly -- Azure's
-# self-service shape (nginx-ingress, no native cloud object storage path in
-# the app) is architecturally closer to GCP's than to AWS's ALB/S3 shape.
-# Field names/values below are the ones verified against real ekai-mono
-# source this session.
 resource "random_id" "encryption_key" {
   count       = local.self_service ? 1 : 0
   byte_length = 32
 }
 
-# Separate from encryption_key above -- this is a service-to-service
-# internal auth secret, not an encryption key, so it gets its own value
-# instead of sharing one. .hex (not .b64_url) specifically to match the
-# format developers already generate this with by hand: `openssl rand -hex
-# 32` -- 32 random bytes as a 64-char lowercase hex string.
+# Used as .hex to match the `openssl rand -hex 32` format this secret is
+# generated with by hand.
 resource "random_id" "internal_service_secret" {
   count       = local.self_service ? 1 : 0
   byte_length = 32
 }
 
 locals {
-  # Self-service only -- non-self-service's github_token/username/email
-  # already live in local.master_creds (client-provided), so merge() below
-  # preserves them unchanged. A plain object with null fields would encode
-  # as literal JSON nulls via jsonencode(), so each group below is its own
-  # map instead of inline ternaries in the final merge().
+  # Separate maps rather than null fields: jsonencode() would write nulls
+  # into the secret.
   generated_argocd_creds = local.self_service ? {
     ARGOCD_USERNAME = "admin"
     ARGOCD_PASSWORD = local.argocd_admin_password_plain
   } : {}
 
-  # AI_CORE_ENDPOINT is called by the BACKEND pod itself, server-to-server --
-  # the in-cluster Service DNS name, not the public Ingress hostname (that
-  # would hairpin the backend's own traffic back through nginx-ingress).
-  # FRONTEND__*_URL are read by the *browser-side* JS bundle behind a strict
-  # CSP + the frontend's own reverse-proxy -- must be relative paths.
+  # AI_CORE_ENDPOINT is called server-to-server, so it's the in-cluster
+  # Service name. FRONTEND__*_URL are used by the browser behind a strict CSP
+  # and the frontend's reverse proxy, so they must be relative paths.
   generated_service_urls = local.self_service ? {
     FRONTEND_URL                   = "https://portal.${var.dns_zone}"
     AI_CORE_ENDPOINT               = "http://ekai-erd:9002"
@@ -220,21 +190,9 @@ locals {
     FRONTEND__AI_CORE_URL          = "/api/ai_core_ms/"
   } : {}
 
-  # Freshly generated per-install, never reused across environments. All
-  # three deliberately share the SAME underlying value (not three
-  # independent ones) -- ENCRYPTION_KEY and PLATFORM__FERNET_KEY are both
-  # fed straight into Fernet, but from DIFFERENT services (ai-core's
-  # crypto.py vs backend's encryption-fernet.ts encrypting/decrypting the
-  # same data), so they must match or cross-service decryption fails.
-  # ENCRYPTION_KEY/PLATFORM__FERNET_KEY get a "=" appended: random_id's
-  # b64_url for byte_length=32 is unpadded base64 (43 chars), but both
-  # Python's cryptography and the Fernet spec itself require the padded
-  # 44-char form. PLATFORM__JWT_SECRET has no such format requirement, so
-  # it's used unpadded. Matches terraform-google-ekai's modules/cicd/main.tf
-  # exactly (terraform-aws-ekai's copy of this uses three separate random_id
-  # resources instead -- not ported here per explicit instruction to match
-  # GCP, and GCP's own comment is the one that documents why sharing one
-  # value is actually required, not just a simplification).
+  # ENCRYPTION_KEY and PLATFORM__FERNET_KEY must be the same value: ai-core
+  # and the backend decrypt each other's Fernet data. The "=" pads b64_url's
+  # 43 chars to the 44-char form Fernet requires.
   generated_crypto_keys = local.self_service ? {
     ENCRYPTION_KEY                    = "${random_id.encryption_key[0].b64_url}="
     PLATFORM__JWT_SECRET              = random_id.encryption_key[0].b64_url
@@ -242,7 +200,6 @@ locals {
     PLATFORM__INTERNAL_SERVICE_SECRET = random_id.internal_service_secret[0].hex
   } : {}
 
-  # Safe, non-secret, working defaults — same for every install.
   safe_defaults = local.self_service ? {
     DECRYPTED_EKAI_TOKEN        = "EKAI@8008"
     NODE_ENV                    = "production"
@@ -258,11 +215,9 @@ locals {
     LOGS_GROUP_NAME             = "ekai/${var.env_name}"
   } : {}
 
-  # Only the client can provide these — real external accounts/keys Terraform
-  # has no way to know. Blank for genuinely optional features (GitHub sync);
-  # "REPLACE_ME" for ones the app needs to actually function (signup invite
-  # emails go through AWS SES regardless of which cloud hosts the cluster --
-  # no Azure-native equivalent in the app).
+  # Values only the client has. Blank for optional features (GitHub sync);
+  # "REPLACE_ME" for ones the app needs: invite emails go through AWS SES on
+  # every cloud.
   client_provided_placeholders = local.self_service ? {
     PLATFORM__EKAI_GITHUB_APP_ID          = ""
     PLATFORM__EKAI_GITHUB_APP_PRIVATE_KEY = ""
@@ -276,20 +231,9 @@ locals {
 }
 
 locals {
-  # Shared by both resources below -- the always-fresh, platform-derived
-  # values every apply recomputes regardless of self_service.
-  #
-  # MinIO removed -- no in-cluster or cloud-native file storage is wired for
-  # Azure anymore. The backend's AwsService still constructs an
-  # @aws-sdk/client-s3 S3Client unconditionally and requires a syntactically
-  # valid AWS region string before it'll even construct (confirmed directly
-  # against ekai-mono source), so AWS_REGION stays set to a hardcoded dummy
-  # (an Azure region name like "northeurope" doesn't pass that format check)
-  # to avoid crashing the whole pod over an unrelated SDK requirement --
-  # actual file-storage calls (no EKAI_BUCKET/AWS_ACCESS_KEY_ID) are expected
-  # to fail at runtime. Same reasoning as terraform-google-ekai.
-  # REDIS_URI (not REDIS_URL -- unread by any app code either way, confirmed
-  # via ekai-mono, so purely a naming-consistency fix, not a functional one).
+  # AWS_REGION is a dummy: the backend always builds an S3 client, which
+  # refuses to start without a valid AWS region string. No file storage is
+  # wired on Azure.
   platform_derived_values = {
     DATABASE_URL   = "postgresql://${var.backend_db_username}:${var.backend_db_password}@${var.postgres_fqdn}:5432/${var.backend_db_name}"
     REDIS_HOST     = module.redis.redis_host
@@ -305,19 +249,9 @@ locals {
   }
 }
 
-# Self-service: nothing is ever read back from the vault (local.master_creds
-# is always {} -- the data source above is skipped), so WITHOUT
-# ignore_changes every apply would reset client_provided_placeholders
-# (AWS_ACCESS_KEY_ID, etc.) back to "REPLACE_ME" even after the client has
-# filled them in for real. Matches AWS/GCP's self-service customer secret
-# exactly (both use `ignore_changes` on their equivalent resource for the
-# same reason) -- Terraform sets this content once, at creation, and never
-# overwrites whatever the client puts there afterward.
-#
-# lifecycle blocks can't take a conditional expression, so this has to be a
-# separate resource (count-gated on local.self_service) from the
-# non-self-service one below rather than one resource with a ternary
-# ignore_changes list.
+# Self-service reads nothing back, so without ignore_changes every apply would
+# reset the client's values to "REPLACE_ME". ignore_changes can't be
+# conditional, hence two resources.
 resource "azurerm_key_vault_secret" "master_self_service" {
   count        = local.self_service ? 1 : 0
   name         = var.secrets_name
@@ -343,17 +277,9 @@ resource "azurerm_key_vault_secret" "master_self_service" {
   depends_on = [module.redis, module.neo4j]
 }
 
-# Non-self-service: re-reads the client's current secret every apply
-# (local.master_creds, via the data source above) and merges fresh
-# platform-derived values on top -- client-provided keys (github_token,
-# argocd_admin_password_plain, ...) are preserved unchanged via merge(), no
-# manual re-entry needed on subsequent applies, no ignore_changes needed
-# since this never resets anything the client hasn't already set.
-#
-# The client seeds this secret before the first full apply, so it has to be
-# imported, not created. That import block is in
-# examples/self-deploy/root/main.tf rather than here: before Terraform 1.16,
-# import blocks only work in the root module.
+# The client seeds this secret, so it's imported. The import block is in
+# examples/self-deploy/root/main.tf: before Terraform 1.16, import blocks only
+# work in the root module.
 resource "azurerm_key_vault_secret" "master_non_self_service" {
   count        = local.self_service ? 0 : 1
   name         = var.secrets_name

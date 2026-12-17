@@ -1,8 +1,4 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# examples/self-deploy/root/outputs.tf — re-exports every one of
-# ../../../outputs.tf's outputs as module.infra.X. See that file for
-# descriptions of what each value is and who consumes it.
-# ──────────────────────────────────────────────────────────────────────────────
+# Re-exports ../../../outputs.tf; descriptions are there.
 
 output "argocd_url" {
   value = module.infra.argocd_url
@@ -47,6 +43,14 @@ output "secrets_name" {
 
 output "tls_name" {
   value = module.infra.tls_name
+}
+
+output "tls_source" {
+  value = module.infra.tls_source
+}
+
+output "tls_source_namespace" {
+  value = module.infra.tls_source_namespace
 }
 
 output "aks_host" {

@@ -1,34 +1,12 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# examples/self-deploy/root — the actual state-holding root config for the
-# "infra" module (../../.. = the repo root — bootstrap+cluster+platform,
-# combined into one apply). This is what scripts/self-deploy.sh runs
-# `terraform init`/`apply` against; the repo root itself is a pure module now
-# (no backend block — see ../../../providers.tf) and cannot be applied
-# directly.
-#
-# required_providers here matches ../../../providers.tf's exactly — the repo
-# root module already declares (and configures) these providers internally,
-# but re-declaring the same versions at the true root pins them at the entry
-# point too, which is what actually determines what `terraform init`
-# installs and locks in .terraform.lock.hcl.
-# ──────────────────────────────────────────────────────────────────────────────
+# Root config that self-deploy.sh applies for the repo-root module. Provider
+# versions repeat ../../../providers.tf so init locks them at the entry point.
 
 terraform {
-  # 1.7+ for for_each on the import block at the bottom of this file.
-  required_version = ">= 1.7"
+  # 1.9+ for cross-variable validations (and 1.7+ for for_each on import).
+  required_version = "~> 1.9"
 
-  # Partial backend config — provide per-environment via -backend-config flag.
-  # Example:
-  #   terraform init -backend-config=../../../env/backend-<env>.tfbackend
-  #
-  # The storage account + container MUST exist before terraform init can
-  # succeed. Create them first with: scripts/init-state-backend.sh <env>
-  # (from the repo root — it writes backend files into env/, not here).
-  #
-  # This is one of TWO separate states in this repo — this one holds
-  # bootstrap+cluster+platform ("combined"); examples/self-deploy/cicd/ holds
-  # its own, reading this state's outputs via `data "terraform_remote_state"`
-  # (inside the cicd module itself).
+  # Partial config: terraform init -backend-config=../../../env/backend-<env>.tfbackend
+  # after scripts/init-state-backend.sh <env> has created the storage.
   backend "azurerm" {}
 
   required_providers {
@@ -56,7 +34,23 @@ terraform {
       source  = "alekc/kubectl"
       version = "~> 3.0"
     }
+    tls = {
+      source  = "hashicorp/tls"
+      version = "~> 4.0"
+    }
   }
+}
+
+# tls.source = "file": the settings file names the certificate and key files,
+# relative to the repo root (where env/ is) unless absolute -- not to this
+# directory, which is where Terraform runs. A missing file becomes null here
+# and fails the plan in modules/tls_secret instead of here, so a destroy still
+# works after the files are gone.
+locals {
+  tls_files = var.tls.source == "file" ? {
+    for k, p in { certificate_pem = var.tls.cert_file, private_key_pem = var.tls.key_file } :
+    k => startswith(pathexpand(p), "/") ? pathexpand(p) : "${path.module}/../../../${p}"
+  } : {}
 }
 
 module "infra" {
@@ -82,6 +76,7 @@ module "infra" {
   pri_sub_1_cidr                      = var.pri_sub_1_cidr
   pri_sub_2_cidr                      = var.pri_sub_2_cidr
   pri_sub_3_cidr                      = var.pri_sub_3_cidr
+  network                             = var.network
   cluster_name                        = var.cluster_name
   cluster_version                     = var.cluster_version
   sku_tier                            = var.sku_tier
@@ -104,34 +99,42 @@ module "infra" {
   argocd_admin_password_hashed        = var.argocd_admin_password_hashed
   acme_email                          = var.acme_email
   cluster_issuer_name                 = var.cluster_issuer_name
-  redis_namespace                     = var.redis_namespace
-  redis_chart_version                 = var.redis_chart_version
-  reloader_chart_version              = var.reloader_chart_version
-  eso_chart_version                   = var.eso_chart_version
-  redis_replica_count                 = var.redis_replica_count
-  redis_persistence_size              = var.redis_persistence_size
-  redis_storage_class                 = var.redis_storage_class
-  redis_metrics_enabled               = var.redis_metrics_enabled
-  redis_network_policy_enabled        = var.redis_network_policy_enabled
-  neo4j_namespace                     = var.neo4j_namespace
-  neo4j_chart_version                 = var.neo4j_chart_version
-  neo4j_storage_size                  = var.neo4j_storage_size
-  neo4j_storage_class                 = var.neo4j_storage_class
-  neo4j_memory_request                = var.neo4j_memory_request
-  neo4j_memory_limit                  = var.neo4j_memory_limit
-  neo4j_cpu_request                   = var.neo4j_cpu_request
-  neo4j_cpu_limit                     = var.neo4j_cpu_limit
-  secret_value_overrides              = var.secret_value_overrides
+  charts                              = var.charts
+  # Each source gets only its own settings: a Key Vault ID left in the
+  # settings file after switching to another source is ignored, not passed on.
+  tls = {
+    source                     = var.tls.source
+    key_vault_id               = var.tls.source == "key_vault" ? var.tls.key_vault_id : null
+    key_vault_certificate_name = var.tls.source == "key_vault" ? var.tls.key_vault_certificate_name : null
+  }
+  tls_certificate = var.tls.source == "file" ? {
+    certificate_pem = try(file(local.tls_files.certificate_pem), null)
+    private_key_pem = try(file(local.tls_files.private_key_pem), null)
+  } : null
+  redis_namespace              = var.redis_namespace
+  redis_chart_version          = var.redis_chart_version
+  reloader_chart_version       = var.reloader_chart_version
+  eso_chart_version            = var.eso_chart_version
+  redis_replica_count          = var.redis_replica_count
+  redis_persistence_size       = var.redis_persistence_size
+  redis_storage_class          = var.redis_storage_class
+  redis_metrics_enabled        = var.redis_metrics_enabled
+  redis_network_policy_enabled = var.redis_network_policy_enabled
+  neo4j_namespace              = var.neo4j_namespace
+  neo4j_chart_version          = var.neo4j_chart_version
+  neo4j_storage_size           = var.neo4j_storage_size
+  neo4j_storage_class          = var.neo4j_storage_class
+  neo4j_memory_request         = var.neo4j_memory_request
+  neo4j_memory_limit           = var.neo4j_memory_limit
+  neo4j_cpu_request            = var.neo4j_cpu_request
+  neo4j_cpu_limit              = var.neo4j_cpu_limit
+  secret_value_overrides       = var.secret_value_overrides
 }
 
-# Non-self-service only (cicd_provider != "none"): the client seeds the master
-# Key Vault secret before the first full apply (see modules/cluster's file
-# header), so module.infra has to adopt it instead of creating it. for_each is
-# empty for self-service, so nothing is imported there.
-#
-# This has to stay in the root module: before Terraform 1.16, an import block
-# in a child module either fails `terraform init` or is silently skipped,
-# depending on the version.
+# Non-self-service: the client seeds the master secret before the first full
+# apply, so it's adopted rather than created. This has to stay in the root
+# module: before Terraform 1.16, an import block in a child module either fails
+# `terraform init` or is silently skipped.
 import {
   for_each = var.cicd_provider == "none" ? [] : [1]
   to       = module.infra.module.platform.azurerm_key_vault_secret.master_non_self_service[0]

@@ -1,23 +1,10 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# examples/self-deploy/cicd — the actual state-holding root config for the
-# "cicd" module (../../../cicd = the repo's cicd/ directory). This is what
-# scripts/self-deploy.sh runs `terraform init`/`apply` against, AFTER
-# examples/self-deploy/root has already applied — cicd/'s own
-# `data "terraform_remote_state" "combined"` block (inside ../../../cicd/
-# providers.tf) reads that apply's state directly, so this config doesn't
-# need to pass any remote-state values itself; the module block below only
-# carries genuine tfvars-driven inputs.
-# ──────────────────────────────────────────────────────────────────────────────
+# Root config that self-deploy.sh applies for cicd, after examples/self-deploy/
+# root. The cicd module reads the combined state itself.
 
 terraform {
-  required_version = ">= 1.5"
+  required_version = "~> 1.9"
 
-  # Partial backend config — provide per-environment via -backend-config flag.
-  # Example:
-  #   terraform init -backend-config=../../../env/backend-<env>-cicd.tfbackend
-  #
-  # Second of the 2 states in this repo — see scripts/init-state-backend.sh
-  # (run from the repo root — it writes backend files into env/, not here).
+  # Partial config: terraform init -backend-config=../../../env/backend-<env>-cicd.tfbackend
   backend "azurerm" {}
 
   required_providers {

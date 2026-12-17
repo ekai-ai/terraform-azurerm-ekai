@@ -22,3 +22,8 @@ output "eso_client_id" {
   description = "Client ID of the user-assigned managed identity for ESO workload identity. The external_secrets module annotates the ESO ServiceAccount with this."
   value       = azurerm_user_assigned_identity.eso.client_id
 }
+
+output "eso_principal_id" {
+  description = "Principal ID of ESO's managed identity -- modules/tls_secret grants it read on the client's certificate when tls.source = \"key_vault\"."
+  value       = azurerm_user_assigned_identity.eso.principal_id
+}

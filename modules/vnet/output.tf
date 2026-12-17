@@ -1,15 +1,21 @@
-output "public_subnet_ids" {
-  value = [azurerm_subnet.public_subnet_1.id]
+output "vnet_id" {
+  value = local.create ? azurerm_virtual_network.vnet[0].id : data.azurerm_virtual_network.existing[0].id
 }
 
-output "vnet_id" {
-  value = azurerm_virtual_network.vnet.id
+output "address_space" {
+  description = "The VNet's address ranges -- the cluster's service and pod ranges must not overlap them."
+  value       = local.create ? azurerm_virtual_network.vnet[0].address_space : data.azurerm_virtual_network.existing[0].address_space
 }
-output "private_subnet_ids" {
-  description = "List of private subnet IDs"
-  value = [
-    azurerm_subnet.private_subnet_1.id,
-    azurerm_subnet.private_subnet_2.id,
-    azurerm_subnet.private_subnet_3.id
-  ]
+
+output "aks_subnet_id" {
+  value = local.create ? azurerm_subnet.private_subnet_1[0].id : data.azurerm_subnet.aks[0].id
+}
+
+output "aks_subnet_prefixes" {
+  description = "The AKS subnet's address prefixes, for the size check in modules/aks."
+  value       = local.create ? azurerm_subnet.private_subnet_1[0].address_prefixes : data.azurerm_subnet.aks[0].address_prefixes
+}
+
+output "postgres_subnet_id" {
+  value = local.create ? azurerm_subnet.private_subnet_2[0].id : data.azurerm_subnet.postgres[0].id
 }

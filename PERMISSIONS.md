@@ -39,7 +39,12 @@ Auto-granted by `self-deploy.sh` — nothing to configure, reference only:
 
 ```
 Owner                               # scoped to ONE resource group (this env's)
+Storage Blob Data Contributor       # the Terraform state storage account only
 ```
+
+The state is read and written with Azure AD, not a storage account key (the
+account is created with key access off, and it keeps working where Azure
+Policy turns keys off), and Owner doesn't include data roles.
 
 `Owner`, not `Contributor`, because this repo's own Terraform creates
 `azurerm_role_assignment` resources (Key Vault RBAC, ACR AcrPull, DNS Zone
@@ -48,6 +53,44 @@ Contributor, the ESO/cert-manager managed identities' Key Vault role, ...) —
 directory role: ESO's and cert-manager's workload identities are plain
 user-assigned managed identities (`modules/key_vault`, `modules/cluster`),
 not Entra app registrations/service principals.
+
+### In a resource group shared with other things (`shared_resource_group = true`)
+
+Owner on a group that also holds your other resources would let the deployer
+do anything to them. So in that case `self-deploy.sh` grants this instead of
+Owner (and removes an Owner grant from an earlier run):
+
+```
+Ekai deployer (<env>)                     # custom role, scope: the resource group
+  Microsoft.Resources/subscriptions/resourceGroups/read
+  Microsoft.ContainerService/managedClusters/*
+  Microsoft.DBforPostgreSQL/flexibleServers/*
+  Microsoft.KeyVault/vaults/*
+  Microsoft.ContainerRegistry/registries/*
+  Microsoft.ManagedIdentity/userAssignedIdentities/*
+  Microsoft.Network/virtualNetworks/*
+  Microsoft.Network/routeTables/*
+  Microsoft.Network/privateDnsZones/*
+  Microsoft.Network/privateDnsOperationResults/*
+  Microsoft.Network/privateDnsOperationStatuses/*
+  Microsoft.Network/dnsZones/*
+  Microsoft.OperationalInsights/workspaces/*
+  Microsoft.Insights/diagnosticSettings/*
+Role Based Access Control Administrator   # scope: the resource group
+  condition: may only assign or remove Key Vault Secrets User, Key Vault
+  Secrets Officer, Network Contributor, DNS Zone Contributor and AcrPull
+Storage Blob Data Contributor             # the Terraform state storage account only, as above
+```
+
+Each line is a resource type the Terraform applies create, managed whole —
+the way Azure's built-in roles are written. The five roles are every role
+Terraform assigns. What this can't do is tell Ekai's resources from yours:
+the deployer could also change or delete another Key Vault, database or
+VNet in the same group. `preflight.sh` lists any such resources before the
+deploy. A resource group of its own avoids the question.
+`self-deploy-destroy.sh` removes both grants and the custom role. In a
+shared group it deletes only the Terraform state storage account, never the
+group.
 
 Optional, only when `purge_vault_on_destroy = true` in the target env's
 tfvars (internal fast destroy/reapply test loops — never the customer
@@ -66,17 +109,96 @@ only ever be granted at subscription scope or higher. Rather than hand the
 deployer SP a broad built-in role at that scope, `self-deploy.sh` creates
 this two-Action custom role and grants only that.
 
+## Your certificate in Key Vault (`tls.source = "key_vault"`)
+
+The cluster reads the certificate with ESO's managed identity, which needs
+**Key Vault Secrets User** on that one certificate's secret (a certificate's
+private key is served from the secret of the same name) — nothing else in
+the vault. Terraform creates that role assignment, but the deployer SP has no
+rights in your vault, so `self-deploy.sh` (as you) first grants it:
+
+```
+Role Based Access Control Administrator   # scope: <vault ID>/secrets/<certificate name>
+  condition: may only assign or remove Key Vault Secrets User
+```
+
+So the deployer SP can grant read access to that certificate and nothing
+more — not other roles, not other secrets. For this, your own account needs
+Owner or User Access Administrator on the vault; the subscription-scope Owner
+from section 1 already covers it when the vault is in the same subscription.
+If someone else administers it, `self-deploy.sh` prints the exact command for
+them and stops; re-run it once they've run it. Not needed at all with Let's
+Encrypt or a certificate file. `self-deploy-destroy.sh` removes the grant after the
+destroy (which removes ESO's).
+
+The vault must use the Azure RBAC permission model: role assignments do
+nothing in a vault still on access policies. `preflight.sh` checks this, and
+that the vault is in the subscription's Entra tenant, before anything is
+created.
+
+## Your own VNet (`network.vnet_id`)
+
+AKS runs as its own managed identity, which gets **Network Contributor** on
+the AKS subnet: Microsoft's requirement for a cluster in a subnet it doesn't
+own. Terraform creates both before the cluster.
+
+When the VNet is in this env's resource group, the deployer SP's Owner there
+covers everything. When it's in another one, `self-deploy.sh` (as you)
+creates a custom role and grants the deployer SP:
+
+```
+Ekai network join (<env>)                 # custom role, scope: the VNet
+  Microsoft.Network/virtualNetworks/read
+  Microsoft.Network/virtualNetworks/join/action           # link the database's private DNS zone to the VNet
+  Microsoft.Network/virtualNetworks/subnets/read
+  Microsoft.Network/virtualNetworks/subnets/join/action   # put the AKS nodes and the database in the two subnets
+Role Based Access Control Administrator   # scope: the AKS subnet
+  condition: may only assign or remove Network Contributor
+```
+
+Nothing that changes or deletes anything in your VNet. The custom role can
+only be assigned within the VNet's resource group, and creating it needs
+Owner or User Access Administrator on that resource group (on the VNet alone
+isn't enough); the subscription-scope Owner from section 1 covers it. If
+someone else administers the network, `self-deploy.sh` prints the commands
+for them and stops; re-run it once they've run them. `self-deploy-destroy.sh`
+removes both grants and the custom role after the destroy. The VNet itself
+stays.
+
+With your own private DNS zone for the database
+(`network.postgres_private_dns_zone_id`) outside this env's resource group,
+`self-deploy.sh` also grants the deployer SP:
+
+```
+Private DNS Zone Contributor              # scope: that one zone
+```
+
+Azure adds the server's record to the zone only for a caller who can manage
+it. Granting it needs Owner or User Access Administrator on the zone; if
+someone else administers it, `self-deploy.sh` prints the command and stops.
+`self-deploy-destroy.sh` removes the grant after the destroy. The zone
+stays.
+
 ## Where each permission is used
 
 | Permission | Where | Why |
 |---|---|---|
 | `Owner` (bootstrapping identity, subscription) | `self-deploy.sh` Step 1 | `az provider register` for the resource providers Terraform needs (`Microsoft.ContainerService`, `Microsoft.KeyVault`, `Microsoft.DBforPostgreSQL`, ...) |
 | | `self-deploy.sh` Step 2, `init-state-backend.sh` | `az group create` for the env's resource group |
-| | `init-state-backend.sh` | `az storage account create` for the Terraform state backend, then `az role assignment create` granting itself `Storage Blob Data Contributor` on that one storage account (the `azurerm` backend authenticates via Azure AD, not an access key) |
+| | `init-state-backend.sh` | `az storage account create` for the Terraform state backend, then `az role assignment create` granting itself `Storage Blob Data Contributor` on that one storage account (the `azurerm` backend authenticates via Azure AD, not an access key). `self-deploy-destroy.sh` grants it the same way to whoever runs it when it restores the settings or has no saved deployer credentials |
 | | `self-deploy.sh` Step 3 | `az ad sp create-for-rbac` / `credential reset` for the deployer SP (Entra default setting, not this RBAC role, is what actually gates this — see above) |
-| | `self-deploy.sh` Step 3 | `az role assignment create` granting the deployer SP `Owner` on the resource group |
+| | `self-deploy.sh` Step 3 | `az role assignment create` granting the deployer SP `Owner` on the resource group — or, with `shared_resource_group = true`, `az role definition create` for the Ekai deployer role and the two grants above |
 | | `self-deploy.sh` Step 3 (optional) | `az role definition create` + `az role assignment create` for the Key Vault purge role, subscription scope, only when `purge_vault_on_destroy = true` |
+| `Owner`/`User Access Administrator` (bootstrapping identity, your certificate's Key Vault) | `self-deploy.sh` Step 3, `self-deploy-destroy.sh` (`tls.source = "key_vault"` only) | granting, and later removing, the deployer SP's conditional Role Based Access Control Administrator on the certificate |
+| `Owner`/`User Access Administrator` (bootstrapping identity, your VNet's resource group) | `self-deploy.sh` Step 3, `self-deploy-destroy.sh` (`network.vnet_id` in another resource group only) | creating the Ekai network join role, granting it and the conditional Role Based Access Control Administrator on the AKS subnet to the deployer SP, and later removing all three |
 | `Owner` (deployer SP, one resource group) | both Terraform applies (`examples/self-deploy/{root,cicd}`) | everything the repo provisions: VNet, AKS, PostgreSQL, Key Vault + its RBAC, ACR + AcrPull, DNS zone, the UAMIs for ESO/cert-manager, ArgoCD, ... |
+| Ekai deployer + conditional Role Based Access Control Administrator (deployer SP, one resource group, instead of Owner) | both Terraform applies (`shared_resource_group = true` only) | the same, limited to the resource types Ekai creates and the roles Terraform assigns |
+| `Storage Blob Data Contributor` (deployer SP, state storage account) | both Terraform applies, `self-deploy-destroy.sh` | reading and writing the Terraform state with Azure AD (`use_azuread_auth` in the backend files) |
+| Role Based Access Control Administrator, conditional (deployer SP, one certificate, optional) | root Terraform apply/destroy (`tls.source = "key_vault"` only) | creating and removing ESO's Key Vault Secrets User assignment on that certificate |
+| Ekai network join (deployer SP, your VNet, optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | reading the VNet and its subnets, placing the AKS nodes and the PostgreSQL server in them, linking the database's private DNS zone |
+| Role Based Access Control Administrator, conditional (deployer SP, the AKS subnet, optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | creating and removing AKS's Network Contributor on that subnet |
+| `Owner`/`User Access Administrator` (bootstrapping identity, your private DNS zone) | `self-deploy.sh` Step 3, `self-deploy-destroy.sh` (`network.postgres_private_dns_zone_id` outside this env's resource group only) | granting, and later removing, the deployer SP's Private DNS Zone Contributor on that zone |
+| Private DNS Zone Contributor (deployer SP, your private DNS zone, optional) | root Terraform apply/destroy (`network.postgres_private_dns_zone_id` outside this env's resource group only) | putting the PostgreSQL server's address in that zone |
 | Key Vault purge role (deployer SP, subscription, optional) | `terraform destroy` via the `azurerm` provider's `purge_soft_delete_on_destroy` feature flag | purges the soft-deleted vault immediately on destroy instead of leaving it in Azure's normal 7-day soft-delete window |
 
 ## Why Owner, not a narrower custom role, for the bootstrapping identity
@@ -96,9 +218,10 @@ explanation.
 
 ## `self-deploy-destroy.sh` needs the bootstrapping identity too
 
-Unlike `self-deploy.sh`, the destroy script never switches the local `az`
-CLI identity itself — it only sets `ARM_*` env vars for Terraform (reusing
-the deployer SP's saved credentials when present). `az group delete` and
+Neither script switches your local `az` CLI identity: `self-deploy.sh` keeps
+the deployer SP's login in a temporary config directory, and the destroy
+script only sets `ARM_*` env vars for Terraform (reusing the deployer SP's
+saved credentials when present). `az group delete` and
 `az ad sp delete` at the end are plain `az` CLI calls, so they run as
 whatever `az login` identity is already active. Run this script logged in
 as the same bootstrapping identity as `self-deploy.sh` (`Owner`,

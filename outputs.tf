@@ -1,20 +1,3 @@
-# ──────────────────────────────────────────────────────────────────────────────
-# Root outputs — three audiences:
-#
-#   1. End-state values a client actually wants to see after `terraform apply`
-#      (argocd_url/admin creds, DNS info, aks_cluster_name, region).
-#
-#   2. Values ./cicd/'s `data "terraform_remote_state" "combined"` block
-#      reads (aks_host/aks_client_certificate/..., key_vault_id, oidc_issuer_url,
-#      acr_id/acr_login_server, cluster_secret_store_name,
-#      argocd_admin_password_plaintext) — these exist here ONLY because
-#      ./cicd/ needs them; a human applying this config alone wouldn't
-#      otherwise care.
-#
-#   3. master_secret_id, read only by examples/self-deploy/root's import
-#      block (non-self-service adopts the pre-seeded master secret with it).
-# ──────────────────────────────────────────────────────────────────────────────
-
 output "argocd_url" {
   description = "ArgoCD's public URL."
   value       = "https://${local.argocd_ingress_host}"
@@ -45,7 +28,6 @@ output "aks_cluster_name" {
   description = "AKS cluster name — use with: az aks get-credentials --name <this> --resource-group <resource_group_name>"
   value       = module.cluster.aks_cluster_name
 }
-
 output "region" {
   description = "Azure region this was deployed into."
   value       = var.region
@@ -62,8 +44,18 @@ output "secrets_name" {
 }
 
 output "tls_name" {
-  description = "Name of the wildcard TLS Certificate/Secret actually used (whichever var.tls_name was set to, or the generated default). scripts/self-deploy.sh polls `kubectl get certificate <this> -n cert-manager` to confirm issuance."
+  description = "Name of the wildcard TLS Certificate/Secret actually used (whichever var.tls_name was set to, or the generated default). scripts/self-deploy.sh waits for it in tls_source_namespace, then in argocd_namespace."
   value       = local.tls_name
+}
+
+output "tls_source" {
+  description = "Where the wildcard certificate comes from: \"letsencrypt\", \"key_vault\" or \"file\" (var.tls.source)."
+  value       = var.tls.source
+}
+
+output "tls_source_namespace" {
+  description = "Namespace holding the wildcard TLS secret that reflector copies into the app and ArgoCD namespaces: cert-manager for Let's Encrypt, ekai-tls-kv or ekai-tls-file for the client's own certificate."
+  value       = module.platform.tls_source_namespace
 }
 
 output "argocd_namespace" {
@@ -71,9 +63,7 @@ output "argocd_namespace" {
   value       = var.argocd_namespace
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# Consumed by ./cicd/'s data "terraform_remote_state" "combined" block only
-# ═══════════════════════════════════════════════════════════════════════════
+# Read only by ./cicd/'s terraform_remote_state.
 
 output "aks_host" {
   description = "AKS API server endpoint. Read by ./cicd/providers.tf's kubernetes/kubectl provider config."
@@ -130,9 +120,7 @@ output "argocd_ingress_host" {
   value       = local.argocd_ingress_host
 }
 
-# ═══════════════════════════════════════════════════════════════════════════
-# Consumed by examples/self-deploy/root's import block only
-# ═══════════════════════════════════════════════════════════════════════════
+# Read only by examples/self-deploy/root's import block.
 
 output "master_secret_id" {
   description = "Versioned ID of the pre-seeded master Key Vault secret (cicd_provider != \"none\" only, null otherwise)."

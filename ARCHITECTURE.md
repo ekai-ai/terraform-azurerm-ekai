@@ -51,6 +51,8 @@ terraform init -backend-config=../../../env/backend-<name>-cicd.tfbackend
 terraform apply -var-file=../../../env/<name>.tfvars
 ```
 
+(`env/<name>.tfvars.json` instead, if that's where your settings are.)
+
 To destroy manually: `terraform destroy` in `examples/self-deploy/cicd/`
 first (it needs the cluster/ArgoCD from the root apply still live to clean
 up against), then in `examples/self-deploy/root/`.
@@ -110,21 +112,146 @@ examples/self-deploy/
 modules/
   bootstrap/        # DNS zone
   cluster/          # VNet, AKS, PostgreSQL Flexible Server, Key Vault (+ ESO/cert-manager UAMIs), ACR
-  platform/         # wires nginx-ingress, cert-manager, external_secrets (ESO controller), redis, neo4j, argocd, reloader together
-  cert-manager/     # cert-manager Helm release, ClusterIssuers (DNS-01 via Azure DNS, UAMI-authenticated), wildcard Certificate, reflector
+  platform/         # wires nginx-ingress, cert-manager or tls_secret, reflector, external_secrets (ESO controller), redis, neo4j, argocd, reloader together
+  cert-manager/     # Let's Encrypt: cert-manager Helm release, ClusterIssuers (DNS-01 via Azure DNS, UAMI-authenticated), wildcard Certificate
+  tls_secret/       # the client's own certificate: from their Key Vault (ESO) or from files
+  reflector/        # copies the wildcard TLS secret into the app and ArgoCD namespaces
   cicd/             # ExternalSecret (app secret sync), the shared app Workload Identity, wires microservices_CD + github_action
   microservices_CD/ # the ArgoCD Application that deploys the ekai-saas chart, wildcard DNS A record
   key_vault/        # Key Vault resource + RBAC + ESO/cert-manager federated identities — see its own header for why UAMI, not an Entra app
   app_workload_identity/   # per-service Workload Identity (UAMI + federated credential), wired by cicd/
   <shared low-level modules used by the above: vnet, aks, log_analytics, postgresql_server, acr, redis, neo4j, argocd, reloader, nginx_ingress, external_secrets, github_action>
 env/
-  customer.tfvars   # template — copy and fill in; shared by both applies
+  customer.tfvars   # template — copy and fill in; shared by both applies (env/<name>.tfvars.json works the same)
 scripts/
   self-deploy.sh            # resource-provider registration + SP setup + both terraform applies, guided
   self-deploy-destroy.sh     # both terraform destroys + optional cleanup
+  preflight.sh               # read-only settings + certificate checks, run first by self-deploy.sh
   init-state-backend.sh      # creates the Terraform state storage account + both backend configs
-  recover-tfvars.sh          # rebuilds a lost env/<name>.tfvars from Terraform state
+  lib/config.sh              # reads env/<name>.tfvars(.json) through `terraform console`: defaults and validations included
+  lib/checks.sh              # the ✓ / ⚠ / ✗ lines preflight.sh and self-deploy.sh print
+  lib/tls.sh                 # certificate checks shared by preflight.sh and self-deploy.sh
+  lib/plan.sh                # what a saved plan would destroy that can't be put back; self-deploy.sh stops on it
+  lib/azure.sh               # role grants, custom roles, the resource group's mode; shared by the scripts
+  lib/net.sh                 # IPv4 range overlap, for preflight.sh's network checks
+tests/              # `terraform test` -- every tls.source and the network settings, with mocked providers
 ```
+
+## TLS certificate sources
+
+`var.tls.source` picks where the wildcard certificate comes from. All three
+end in the same place: one `kubernetes.io/tls` secret named `tls_name`,
+which reflector (`modules/reflector`) copies into the app namespace and
+ArgoCD's, where the ingresses use it.
+
+- `letsencrypt` (default) — `modules/cert-manager` issues and renews it in
+  the `cert-manager` namespace, solving DNS-01 on the Azure DNS zone with its
+  own managed identity (DNS Zone Contributor on the zone).
+- `key_vault` — `modules/tls_secret` creates an ExternalSecret in the
+  `ekai-tls-kv` namespace that ESO syncs from the client's vault every hour. ESO
+  uses its existing managed identity, granted Key Vault Secrets User on that
+  one certificate's secret (a certificate's private key is served from the
+  secret of the same name). The ClusterSecretStore for that vault can only be
+  used from `ekai-tls-kv`. The templates handle both of Key Vault's certificate
+  content types, PKCS#12 and PEM.
+- `file` — `modules/tls_secret` writes the PEM it's given into the
+  `ekai-tls-file` namespace. The private key is in Terraform state, like the
+  database password already is.
+- Each source has its own namespace because both write a secret with the same
+  name: switching between them replaces the namespace, so the old secret is
+  gone before the new one is written. Reflector moves its copies over.
+
+The source secret can't be written straight into the app namespace: that
+namespace is created by the cicd apply, after this one. With `key_vault` or
+`file`, neither cert-manager nor its managed identity is created.
+
+Granting ESO read access in the client's vault needs rights there that the
+deployer SP (Owner on its own resource group) doesn't have. `self-deploy.sh`,
+running as the admin, delegates exactly that: Role Based Access Control
+Administrator on the one certificate, with a condition allowing only Key
+Vault Secrets User assignments. Terraform then creates and later destroys
+ESO's role assignment like any other resource. See
+[PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md).
+
+## Your own VNet
+
+With `var.network.vnet_id` set, `modules/vnet` creates nothing: every
+resource in it is counted on `existing == null` (`moved.tf` keeps existing
+installs' addresses), and data sources read the client's VNet and the two
+subnets instead. Its outputs are the same either way, so `modules/aks` and
+`modules/postgresql_server` don't need to know which it is. The database's
+private DNS zone is linked to whichever VNet it is.
+
+With `var.network.postgres_private_dns_zone_id` too, `modules/postgresql_server`
+creates neither the zone nor its VNet link (both counted on the setting,
+with `moved` blocks for existing installs) and gives the server the client's
+zone. Linking that zone, or forwarding to it, is the client's; `preflight.sh`
+checks it. A central zone usually sits in a hub that hub-and-spoke policies
+keep spokes from creating zones in, which is why the setting exists. The
+server's `private_dns_zone_id` updates in place (azurerm 4.9), so switching
+between the two on an existing install doesn't recreate the database.
+
+In the client's subnet the cluster runs as a user-assigned identity with
+Network Contributor on that subnet, granted a minute before the cluster is
+created: the order Microsoft documents for a VNet AKS doesn't own. In a
+VNet this repo creates, the cluster keeps its system-assigned identity.
+
+What's checked, and where:
+
+- variable validations: well-formed IDs, both subnets in the VNet and
+  different, the VNet in `subscription_id`, `dns_service_ip` inside
+  `service_cidr`, an overlay `pod_cidr` apart from `service_cidr`.
+- `modules/vnet`: the VNet is in `region` (postcondition); a warning for
+  custom DNS servers (`check`).
+- `modules/aks` preconditions: the service and pod ranges against the VNet's
+  address space and the ranges AKS reserves; the client's subnet against the
+  node pools' maximum plus upgrade surge, 31 addresses per node with classic
+  Azure CNI.
+- `scripts/preflight.sh`, before anything is created: the same ranges and
+  sizes, plus what Terraform can't see — free addresses, delegations, a
+  network security group or default route on the AKS subnet, peered ranges.
+
+Changing the plugin mode or the ranges later replaces the cluster, which
+`lib/plan.sh` stops; they're settings for a new install.
+
+The VNet has to be in the deployment's subscription because the data
+sources read through the one `azurerm` provider configuration. A VNet in
+another subscription would need a second, aliased provider through every
+layer.
+
+With the VNet in another resource group, `self-deploy.sh` gives the
+deployer SP a custom role with read and join on the VNet, and Role Based
+Access Control Administrator on the AKS subnet with a condition allowing
+only Network Contributor — the same pattern as the Key Vault certificate.
+See [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md).
+
+## The resource group
+
+Terraform never creates or changes the resource group; the scripts do, and
+they decide what the deployer SP may do in it (`resource_group_mode` in
+`scripts/lib/azure.sh`):
+
+- **new**: `self-deploy.sh` creates it, tagged `ekai-managed=<env_name>`.
+  The tag is the only thing that marks a group as made by these scripts, and
+  for which env. It's never added to a group that already existed.
+- **ours / rerun**: tagged with this env, or holding its state storage
+  account (an install from before the tag).
+- **empty**: someone created it for this env. Used like a new one, untagged.
+- **shared**: it holds other resources, another env's included.
+  `preflight.sh` stops unless
+  `shared_resource_group = true`. With it set, the SP gets the "Ekai deployer"
+  custom role (the resource types Terraform creates) and Role Based Access
+  Control Administrator limited to the five roles Terraform assigns, instead
+  of Owner.
+
+`self-deploy-destroy.sh` never offers to delete a shared group, or one still
+holding another env's state storage account. Otherwise it offers the whole
+group when it's tagged with this env (listing what's left in it), or when
+nothing but the state storage account is left in it.
+
+`shared_resource_group` is declared only in `examples/self-deploy/root`:
+it's a setting for the scripts, which read the settings through that
+config, and Terraform itself never uses it.
 
 ## Why a User-Assigned Managed Identity, not an Entra app registration
 
@@ -200,7 +327,8 @@ files identically.
 | `subscription_id` | — (required) | Azure subscription ID — same for every submodule |
 | `region` | — (required) | Azure region — must match the resource group's region |
 | `env_name` | — (required) | Environment slug (e.g. `client1`, `qa`, `prod`) — used in resource names and tags |
-| `resource_group_name` | — (required) | Pre-existing resource group, created out-of-band by `scripts/init-state-backend.sh` |
+| `resource_group_name` | — (required) | Resource group, created by the scripts (not Terraform) if it doesn't exist — see [The resource group](#the-resource-group) |
+| `shared_resource_group` | `false` | `examples/self-deploy/root` only, read by the scripts: deploy into a group that holds other resources, with a limited role instead of Owner |
 | `dns_zone` | — (required) | DNS zone for this env, e.g. `client1.ekai.ai` |
 | `manage_dns_zone` | `true` | `true` → the bootstrap submodule creates the DNS zone; `false` to use an existing one |
 | `cicd_provider` | `"none"` | `"none"` (supported) / `"github_actions"` (not functional here) |
@@ -208,6 +336,8 @@ files identically.
 | `secrets_name` | `null` → `"ekai-<env_name>"` | Master Key Vault secret holding every app env var |
 | `key_vault_name` | `null` → derived, truncated to 24 chars | Key Vault name — globally unique within Azure |
 | `tls_name` | `null` → `"<env_name>-ekai-wildcard-tls"` | K8s Secret name holding the wildcard TLS cert |
+| `tls` | `{ source = "letsencrypt" }` | Where the wildcard cert comes from: `letsencrypt`, `key_vault` (`key_vault_id` + `key_vault_certificate_name`) or `file` (PEM in `tls_certificate`; `examples/self-deploy/root` takes `cert_file`/`key_file` paths instead) — see [TLS certificate sources](#tls-certificate-sources) |
+| `tls_certificate` | `null` | `tls.source = "file"` only: `certificate_pem` (the certificate, then its intermediates) and `private_key_pem`. Sensitive |
 | `rbac_principal_ids` | `[]` | Extra object IDs granted Key Vault Secrets Officer + DNS Zone Contributor (e.g. break-glass admin access) |
 | `purge_vault_on_destroy` | `false` | See [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md) — leave `false` for real customers |
 
@@ -215,17 +345,18 @@ files identically.
 
 | Variable | Default | What it controls |
 |---|---|---|
-| `vnet_cidr` | `"10.0.0.0/16"` | VNet CIDR |
-| `pub_sub_1_a_cidr` / `pri_sub_1_cidr` / `pri_sub_2_cidr` / `pri_sub_3_cidr` | `/24`, three `/22`s | Public + 3 private subnet CIDRs |
-| `cluster_name` | — (required) | AKS cluster name |
-| `cluster_version` | — (required) | Kubernetes version |
+| `vnet_cidr` | `"10.0.0.0/16"` | CIDR of the VNet this repo creates — unused with `network.vnet_id` |
+| `pub_sub_1_a_cidr` / `pri_sub_1_cidr` / `pri_sub_2_cidr` / `pri_sub_3_cidr` | `/24`, three `/22`s | Public + 3 private subnet CIDRs (AKS in `pri_sub_1`, PostgreSQL in `pri_sub_2`) — unused with `network.vnet_id` |
+| `network` | `{}` → a VNet from `vnet_cidr`, Azure CNI | `vnet_id` / `aks_subnet_id` / `postgres_subnet_id`: your own VNet and two of its subnets, all three or none. `postgres_private_dns_zone_id` (with `vnet_id`): your own private DNS zone for the database. `plugin_mode` (`""` Azure CNI, `"overlay"`), `pod_cidr` (`"10.244.0.0/16"`, overlay only), `service_cidr` (`"10.1.0.0/16"`), `dns_service_ip` (`"10.1.0.10"`). New installs only — see [Your own VNet](#your-own-vnet) |
+| `cluster_name` | `null` → `"ekai-saas-aks-<env_name>"` | AKS cluster name |
+| `cluster_version` | `null` → AKS's default version at creation | Kubernetes version — later changes are ignored, upgrade AKS itself |
 | `sku_tier` | `"Standard"` | AKS pricing tier — `Free` has no uptime SLA |
 | `zones` | `["1", "2", "3"]` | Availability zones for both node pools — not every region/subscription supports all three, see Troubleshooting in the README |
-| `vm_size` | — (required) | System node pool VM size |
+| `vm_size` | `"Standard_D2as_v5"` | System node pool VM size |
 | `system_node_pool_min_count` / `max_count` | `1` / `3` | System node pool autoscaling range |
-| `app_vm_size` | — (required) | App (user) node pool VM size — needs enough CPU/memory for the whole app stack |
-| `app_node_pool_min_count` / `max_count` | — (required) | App node pool autoscaling range |
-| `log_analytics_workspace_name` | — (required) | Log Analytics workspace name for AKS's `oms_agent` |
+| `app_vm_size` | `"Standard_D4as_v5"` | App (user) node pool VM size — needs enough CPU/memory for the whole app stack |
+| `app_node_pool_min_count` / `max_count` | `2` / `6` | App node pool autoscaling range |
+| `log_analytics_workspace_name` | `null` → `"ekaiaksworkspace-<env_name>"` | Log Analytics workspace name for AKS's `oms_agent` |
 | `create_acr` | `true` | `true` → create an ACR + grant AcrPull to the AKS kubelet; `false` → use `existing_acr_name` |
 | `existing_acr_name` | `null` | Required when `create_acr = false` |
 
@@ -245,8 +376,9 @@ files identically.
 |---|---|---|
 | `argocd_namespace` | `"argocd"` | ArgoCD's namespace |
 | `argocd_admin_password_hashed` | `""` | Bcrypt hash; ignored for self-service (generated directly instead) |
-| `acme_email` | — (required) | Let's Encrypt registration email — ACME account registration fails without a real one |
+| `acme_email` | `null` — required for Let's Encrypt | Let's Encrypt registration email — ACME account registration fails without a real one. Ignored for your own certificate |
 | `cluster_issuer_name` | `"letsencrypt-prod"` | Switch to `"letsencrypt-staging"` in throwaway test envs to avoid the production rate limit (5 duplicate certs/week per domain) |
+| `charts` | argo-cd `10.20.6`, argocd-image-updater `1.5.1`, cert-manager `1.14.2`, ingress-nginx `4.15.1`, reflector `10.0.81` | Pinned chart versions (`argo_cd`, `argocd_image_updater`, `cert_manager`, `ingress_nginx`, `reflector`) — an unpinned chart would move to the newest release on the next apply; change one only to upgrade that chart |
 | `eso_chart_version` | `"0.10.7"` | External Secrets Operator chart version |
 | `redis_namespace` / `redis_chart_version` | `"redis"` / `"24.1.0"` | Redis namespace + Bitnami chart version — always deployed, no toggle (ERD/KEDA need it) |
 | `redis_replica_count` | `3` | Redis read-replica pod count |
@@ -262,9 +394,9 @@ files identically.
 | Variable | Default | What it controls |
 |---|---|---|
 | `shared_service_account_name` | `"ekai-app-sa"` | ServiceAccount every service runs as — must match the `ekai-saas` chart's `serviceAccountName` |
-| `existing_image_registry_base_url` | `""` | Where container images are pulled from — also the chart's `imageRegistry` |
+| `existing_image_registry_base_url` | `null` → `"public.ecr.aws/s7m9t1b0"` | Where container images are pulled from — also the chart's `imageRegistry`. Only with `cicd_provider = "none"` |
 | `image_tag` | `"latest"` | Image tag deployed — passed through as the chart's `imageTag` |
-| `helm_chart_repo_url` | `""` | OCI registry the `ekai-saas` chart is published to — bare host+path, no `oci://` prefix |
+| `helm_chart_repo_url` | `null` → `"public.ecr.aws/s7m9t1b0/ekai-helm"` | OCI registry the `ekai-saas` chart is published to — bare host+path, no `oci://` prefix. Only with `cicd_provider = "none"` |
 | `helm_chart_version` | `"*"` | Chart version — `"*"` auto-tracks latest via ArgoCD, no apply needed per release |
 | `ingress_class_name` | `"nginx"` | Ingress controller class |
 

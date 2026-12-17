@@ -29,6 +29,10 @@ override.tf.json
 .DS_Store
 
 # Only customer.tfvars (the template, no real values) is tracked. Every
-# env/<name>.tfvars created from it is local-only and gitignored.
+# env/<name>.tfvars or env/<name>.tfvars.json holds a real install's settings
+# (and secrets), so it's local-only -- as is env/<name>-tls/, where
+# ekai-deployer's install.sh keeps the certificate files you give it.
 env/*.tfvars
+env/*.tfvars.json
 !env/customer.tfvars
+env/*-tls/

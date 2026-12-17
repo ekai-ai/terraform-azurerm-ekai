@@ -100,6 +100,7 @@ module "infra" {
   geo_redundant_backup_enabled        = var.geo_redundant_backup_enabled
   create_acr                          = var.create_acr
   existing_acr_name                   = var.existing_acr_name
+  ecr_mirror                          = var.ecr_mirror
   argocd_namespace                    = var.argocd_namespace
   argocd_admin_password_hashed        = var.argocd_admin_password_hashed
   acme_email                          = var.acme_email

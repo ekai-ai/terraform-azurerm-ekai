@@ -172,6 +172,16 @@ variable "existing_acr_name" {
   description = "Required when create_acr = false. Name of the existing ACR to use (must be in the same resource group)."
 }
 
+variable "ecr_mirror" {
+  description = "Copy of a public ECR registry in the ACR. See the root module's ecr_mirror."
+  type = object({
+    enabled    = bool
+    source     = string
+    schedule   = string
+    image_tags = list(string)
+  })
+}
+
 # --- Tags ---
 variable "tags" {
   type        = map(string)

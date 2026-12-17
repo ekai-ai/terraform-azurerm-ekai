@@ -103,3 +103,34 @@ output "acr_name" {
 output "acr_login_server" {
   value = local.acr_login_server
 }
+
+output "ecr_mirror_base_url" {
+  description = "Registry base URL of the ECR mirror in the ACR (ecr_mirror.enabled only, null otherwise). Takes the place of public.ecr.aws/<alias> in image and chart references."
+  value       = var.ecr_mirror.enabled ? "${local.acr_login_server}/${local.ecr_mirror_prefix}" : null
+}
+
+output "ecr_mirror_pull_username" {
+  description = "Name of the read-only ACR token for the ECR mirror (ecr_mirror.enabled only, null otherwise)."
+  value       = var.ecr_mirror.enabled ? azurerm_container_registry_token.ecr_mirror_pull[0].name : null
+}
+
+output "ecr_mirror_pull_password" {
+  description = "Password of the read-only ACR token for the ECR mirror (ecr_mirror.enabled only, null otherwise)."
+  value       = var.ecr_mirror.enabled ? azurerm_container_registry_token_password.ecr_mirror_pull[0].password1[0].value : null
+  sensitive   = true
+}
+
+output "ecr_mirror_job" {
+  description = "What modules/ecr_mirror's copy job needs (ecr_mirror.enabled only, null otherwise)."
+  value = var.ecr_mirror.enabled ? {
+    acr_name           = local.acr_name
+    prefix             = local.ecr_mirror_prefix
+    client_id          = azurerm_user_assigned_identity.ecr_mirror[0].client_id
+    namespace          = local.ecr_mirror_namespace
+    service_account    = local.ecr_mirror_service_account
+    image_repositories = local.ecr_mirror_image_repositories
+    chart_repositories = local.ecr_mirror_chart_repositories
+  } : null
+
+  depends_on = [time_sleep.ecr_mirror_propagation]
+}

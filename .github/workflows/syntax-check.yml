@@ -28,12 +28,33 @@ jobs:
       - run: terraform validate
         working-directory: ${{ matrix.dir }}
 
+  # tests/ecr_mirror: plans the ECR mirror's copy job, and Image Updater and
+  # the chart repository with and without the mirror, with mocked providers
+  # -- no Azure credentials needed. Its own directory:
+  # its run blocks test a submodule, and Terraform then rejects kubectl and
+  # argocd mock providers that root-module tests next to it would declare.
+  terraform-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        terraform: ["1.7.5", "1.17.2"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ matrix.terraform }}
+      - run: terraform init -backend=false -input=false -test-directory=tests/ecr_mirror
+      - run: terraform test -test-directory=tests/ecr_mirror
+
   bash-syntax:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: |
-          for f in scripts/*.sh; do bash -n "$f"; done
+          for f in scripts/*.sh modules/ecr_mirror/*.sh; do bash -n "$f"; done
+      # modules/ecr_mirror's copy script against a fake `az`.
+      - run: bash tests/ecr_mirror/mirror_test.sh
 
   tflint:
     runs-on: ubuntu-latest

@@ -190,8 +190,14 @@ module "microservices_CD" {
 
   # source_type = "helm" only
   helm_repo_url      = var.helm_chart_repo_url
+  helm_repo_username = var.helm_chart_repo_username
+  helm_repo_password = var.helm_chart_repo_password
   helm_chart_version = var.helm_chart_version
   helm_values        = local.self_service_helm_values
+
+  image_updater_registry      = var.image_updater_registry
+  image_updater_pull_username = var.image_updater_pull_username
+  image_updater_pull_password = var.image_updater_pull_password
 
   depends_on = [
     module.github_action,

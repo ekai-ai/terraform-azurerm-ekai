@@ -59,6 +59,25 @@ data "terraform_remote_state" "combined" {
     container_name       = "ekaitfstate"
     key                  = "${var.env_name}/combined.tfstate"
   }
+
+  # With the ECR mirror on (ecr_mirror.enabled in the combined apply), the
+  # chart and the images come from the mirror in the ACR, which copies only
+  # ecr_mirror.source and ecr_mirror.image_tags. Refuse settings here that
+  # the mirror would silently override or cannot serve.
+  lifecycle {
+    postcondition {
+      condition = try(self.outputs.ecr_mirror_settings, null) == null || (
+        contains(["", try(self.outputs.ecr_mirror_settings.source, "")], var.existing_image_registry_base_url == null ? "" : var.existing_image_registry_base_url) &&
+        contains(["", "${try(self.outputs.ecr_mirror_settings.source, "")}/ekai-helm"], var.helm_chart_repo_url == null ? "" : var.helm_chart_repo_url)
+      )
+      error_message = "The combined apply mirrors Ekai's registry into the ACR (ecr_mirror), and the cluster pulls the chart and images from that mirror. Remove existing_image_registry_base_url and helm_chart_repo_url, or set ecr_mirror = { enabled = false } in the combined apply to use your own registry."
+    }
+
+    postcondition {
+      condition     = try(self.outputs.ecr_mirror_settings, null) == null || contains(try(self.outputs.ecr_mirror_settings.image_tags, []), var.image_tag)
+      error_message = "image_tag must be one of the combined apply's ecr_mirror.image_tags: the mirror in the ACR copies only those tags."
+    }
+  }
 }
 
 locals {
@@ -70,6 +89,12 @@ locals {
   aks_cluster_ca_certificate = data.terraform_remote_state.combined.outputs.aks_cluster_ca_certificate
   key_vault_id               = data.terraform_remote_state.combined.outputs.key_vault_id
   argocd_admin_password      = data.terraform_remote_state.combined.outputs.argocd_admin_password_plaintext
+
+  # ECR mirror in the ACR (ecr_mirror.enabled in the combined apply). try():
+  # a combined state written before this feature has none of these outputs.
+  ecr_mirror_base_url      = try(data.terraform_remote_state.combined.outputs.ecr_mirror_base_url, null)
+  ecr_mirror_pull_username = try(data.terraform_remote_state.combined.outputs.ecr_mirror_pull_username, null)
+  ecr_mirror_pull_password = try(data.terraform_remote_state.combined.outputs.ecr_mirror_pull_password, null)
 
   self_service = var.cicd_provider == "none"
 }

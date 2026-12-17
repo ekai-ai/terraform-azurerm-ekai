@@ -315,7 +315,10 @@ the settings file, and a `tls.source = "file"` certificate, into the state
 container under `<env_name>/settings/` on every run. When
 `env/<name>.tfvars(.json)` is missing, `self-deploy-destroy.sh` asks for the
 `env_name` it was deployed with and restores it,
-the certificate and both backend files from there before continuing. The
+the certificate and both backend files from there before continuing. Reading
+them needs a blob data role on the state account; without one it grants you
+Storage Blob Data Contributor there, which takes Owner or User Access
+Administrator on it. The
 copy is as current as the last `self-deploy.sh` run: re-run it after
 editing the settings by hand.
 

@@ -79,26 +79,11 @@ else
 fi
 
 # ── RBAC: Storage Blob Data Contributor for the deploying principal ──────────
-# The backend uses Azure AD auth (key access is off), which needs a data role:
-# Owner on the resource group doesn't include one.
-CALLER_OBJECT_ID=$(az ad signed-in-user show --query id -o tsv 2>/dev/null || \
-  az account show --query user.name -o tsv | xargs -I{} az ad sp show --id {} --query id -o tsv 2>/dev/null || true)
 STORAGE_ACCOUNT_ID=$(az storage account show --name "${STORAGE_ACCOUNT}" --resource-group "${RESOURCE_GROUP_NAME}" --query id -o tsv)
-
-if [[ -n "${CALLER_OBJECT_ID}" ]]; then
-  echo "==> Granting Storage Blob Data Contributor to ${CALLER_OBJECT_ID}..."
-  CALLER_TYPE=ServicePrincipal
-  az ad signed-in-user show >/dev/null 2>&1 && CALLER_TYPE=User
-  az role assignment create \
-    --assignee-object-id "${CALLER_OBJECT_ID}" \
-    --assignee-principal-type "${CALLER_TYPE}" \
-    --role "Storage Blob Data Contributor" \
-    --scope "${STORAGE_ACCOUNT_ID}" >/dev/null 2>&1 || \
-    echo "    (role assignment already exists or is still propagating — safe to ignore if init succeeds)"
-else
-  echo "WARNING: could not resolve the signed-in principal's object ID -- skipping RBAC grant."
-  echo "  Grant 'Storage Blob Data Contributor' on ${STORAGE_ACCOUNT_ID} manually if 'terraform init' gets a 403."
-fi
+echo "==> Granting you Storage Blob Data Contributor on ${STORAGE_ACCOUNT}..."
+# Not fatal: a data role you already hold another way is enough, which the
+# container step below finds out.
+grant_state_access "${STORAGE_ACCOUNT_ID}" || true
 
 # ── Blob container ────────────────────────────────────────────────────────────
 if az storage container show --name "${CONTAINER}" --account-name "${STORAGE_ACCOUNT}" --auth-mode login >/dev/null 2>&1; then

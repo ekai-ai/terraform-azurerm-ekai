@@ -91,6 +91,8 @@ if [[ -f "${SECRETS_FILE}" ]] && grep -q '^ARM_CLIENT_ID=' "${SECRETS_FILE}" 2>/
 else
   echo "==> No saved deployer credentials at ${SECRETS_FILE} -- using the currently"
   echo "    logged-in az identity instead (must have Owner on ${RESOURCE_GROUP_NAME})."
+  # Terraform's backend then reads the state as you.
+  ensure_state_access "ekaiterraform${ENV_NAME}" "${RESOURCE_GROUP_NAME}" || exit 1
 fi
 
 # use_azuread_auth needs a data role on the state account, which installs

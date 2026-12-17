@@ -185,7 +185,7 @@ stays.
 |---|---|---|
 | `Owner` (bootstrapping identity, subscription) | `self-deploy.sh` Step 1 | `az provider register` for the resource providers Terraform needs (`Microsoft.ContainerService`, `Microsoft.KeyVault`, `Microsoft.DBforPostgreSQL`, ...) |
 | | `self-deploy.sh` Step 2, `init-state-backend.sh` | `az group create` for the env's resource group |
-| | `init-state-backend.sh` | `az storage account create` for the Terraform state backend, then `az role assignment create` granting itself `Storage Blob Data Contributor` on that one storage account (the `azurerm` backend authenticates via Azure AD, not an access key) |
+| | `init-state-backend.sh` | `az storage account create` for the Terraform state backend, then `az role assignment create` granting itself `Storage Blob Data Contributor` on that one storage account (the `azurerm` backend authenticates via Azure AD, not an access key). `self-deploy-destroy.sh` grants it the same way to whoever runs it when it restores the settings or has no saved deployer credentials |
 | | `self-deploy.sh` Step 3 | `az ad sp create-for-rbac` / `credential reset` for the deployer SP (Entra default setting, not this RBAC role, is what actually gates this — see above) |
 | | `self-deploy.sh` Step 3 | `az role assignment create` granting the deployer SP `Owner` on the resource group — or, with `shared_resource_group = true`, `az role definition create` for the Ekai deployer role and the two grants above |
 | | `self-deploy.sh` Step 3 (optional) | `az role definition create` + `az role assignment create` for the Key Vault purge role, subscription scope, only when `purge_vault_on_destroy = true` |

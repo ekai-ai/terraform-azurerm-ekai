@@ -144,6 +144,34 @@ cfg_backup() {
   fi
 }
 
+# ensure_state_access <storage account> [<resource group>]: makes sure the az
+# login can read the state container, granting it Storage Blob Data
+# Contributor (lib/azure.sh) if not. Only init-state-backend.sh's caller has
+# that, so anyone else gets it here. The account is looked up in the current
+# subscription when no group is given.
+ensure_state_access() {
+  local account="$1" id attempt args
+  _cfg_blob list "${account}" --num-results 1 -o none 2>/dev/null && return 0
+  args=(--name "${account}" --query id -o tsv)
+  [[ -n "${2:-}" ]] && args+=(--resource-group "$2")
+  if ! id=$(az storage account show "${args[@]}" 2>/dev/null) || [[ -z "${id}" ]]; then
+    echo "ERROR: can't find storage account ${account} in subscription $(az account show --query name -o tsv 2>/dev/null)." >&2
+    echo "  If the env is in another one, run 'az account set --subscription <id>' first." >&2
+    return 1
+  fi
+  echo "==> Granting you Storage Blob Data Contributor on ${account} to read the Terraform state..." >&2
+  grant_state_access "${id}" || return 1
+  # A new role can take a few minutes to apply.
+  for attempt in $(seq 1 12); do
+    sleep 10
+    _cfg_blob list "${account}" --num-results 1 -o none 2>/dev/null && return 0
+    echo "    not applied yet (${attempt}/12)..." >&2
+  done
+  echo "ERROR: still can't read ${account}/${CFG_CONTAINER} after 2 minutes. Azure can take a while" >&2
+  echo "  to apply a new role; re-run in a few minutes." >&2
+  return 1
+}
+
 # cfg_restore <env> [env_name]: restores env/<env>.tfvars(.json), a "file"
 # certificate and the backend files from ekaiterraform<env_name> (env_name
 # defaults to <env>). The newest copy wins if the env changed format. A
@@ -152,6 +180,7 @@ cfg_restore() {
   local env_name="${2:-$1}" account prefix name file f dest
   account="ekaiterraform${env_name}"
   prefix="${env_name}/settings"
+  ensure_state_access "${account}" || return 1
   name=$(_cfg_blob list "${account}" --prefix "${prefix}/settings." \
     --query 'sort_by([], &properties.lastModified)[-1].name' -o tsv) || return 1
   if [[ -z "${name}" ]]; then

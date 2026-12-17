@@ -34,6 +34,43 @@ assign_role() {
   return 1
 }
 
+# caller_principal: the az login's object ID and principal type (User or
+# ServicePrincipal), tab-separated; nothing if neither resolves.
+caller_principal() {
+  local id
+  if id=$(az ad signed-in-user show --query id -o tsv 2>/dev/null) && [[ -n "${id}" ]]; then
+    printf '%s\tUser\n' "${id}"
+  elif id=$(az ad sp show --id "$(az account show --query user.name -o tsv 2>/dev/null)" --query id -o tsv 2>/dev/null) && [[ -n "${id}" ]]; then
+    printf '%s\tServicePrincipal\n' "${id}"
+  fi
+}
+
+# grant_state_access <storage account id>: gives the az login Storage Blob
+# Data Contributor on a state account. The backend uses Azure AD auth (key
+# access is off), and Owner doesn't include a data role. Says what's missing
+# if it can't.
+grant_state_access() {
+  local caller id type err
+  caller=$(caller_principal)
+  if [[ -z "${caller}" ]]; then
+    echo "Couldn't resolve your az login's object ID to give it Storage Blob Data Contributor on $1." >&2
+    echo "  Reading the Terraform state there needs it; grant it by hand if you don't hold it, then re-run." >&2
+    return 1
+  fi
+  IFS=$'\t' read -r id type <<<"${caller}"
+  # An existing assignment counts as success.
+  if ! err=$(az role assignment create --assignee-object-id "${id}" --assignee-principal-type "${type}" \
+    --role "Storage Blob Data Contributor" --scope "$1" 2>&1 >/dev/null); then
+    echo "Couldn't give you Storage Blob Data Contributor on $1:" >&2
+    echo "  $(grep -m1 -v '^WARNING' <<<"${err}" | sed 's/^ERROR: //')" >&2
+    echo "  Reading the Terraform state there needs it (or another blob data role). Ask an Owner" >&2
+    echo "  (or User Access Administrator) of that account to run this, then re-run:" >&2
+    echo "    az role assignment create --assignee-object-id ${id} --assignee-principal-type ${type} \\" >&2
+    echo "      --role \"Storage Blob Data Contributor\" --scope \"$1\"" >&2
+    return 1
+  fi
+}
+
 # remove_role <object id> <role name> <scope>: az's own delete fails when
 # there's nothing to delete, so this checks first.
 remove_role() {

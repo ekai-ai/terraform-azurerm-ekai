@@ -85,6 +85,9 @@ Ekai deployer (<env>)                     # custom role, scope: the resource gro
   Microsoft.Network/privateDnsOperationStatuses/*
   Microsoft.Network/dnsZones/*
   Microsoft.OperationalInsights/workspaces/*
+  Microsoft.OperationsManagement/solutions/*
+  Microsoft.Insights/dataCollectionRules/*
+  Microsoft.Insights/dataCollectionRuleAssociations/*
   Microsoft.Insights/diagnosticSettings/*
 Role Based Access Control Administrator   # scope: the resource group
   condition: may only assign or remove Key Vault Secrets User, Key Vault

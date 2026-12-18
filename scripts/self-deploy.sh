@@ -572,7 +572,25 @@ remove_legacy_minio_settings() {
 
 # Errors from a new cluster's API server, or a dropped connection, that a
 # second apply gets past: nothing is wrong with the settings.
-TRANSIENT_APPLY_ERRORS='Client\.Timeout exceeded|context deadline exceeded|http2: client connection lost|connection reset by peer|TLS handshake timeout|HTTP response was nil|i/o timeout'
+TRANSIENT_APPLY_ERRORS='Client\.Timeout exceeded|context deadline exceeded|http2: client connection lost|connection reset by peer|TLS handshake timeout|HTTP response was nil|i/o timeout|cannot re-use a name that is still in use'
+
+# A Helm install cut off by one of those errors stays "pending-install" in
+# the cluster but never reaches Terraform's state, so the next apply fails
+# with "cannot re-use a name that is still in use". Removes the release
+# record of such unfinished first installs (revision 1 only) so the retry
+# installs them again; their objects carry Helm's labels and are adopted.
+clear_unfinished_helm_installs() {
+  local ns name
+  az aks get-credentials --name "$(cfg_get cluster_name)" --resource-group "${RESOURCE_GROUP_NAME}" \
+    --file "${KUBECONFIG}" --overwrite-existing >/dev/null 2>&1 || return 0
+  while read -r ns name; do
+    [[ "${name}" == sh.helm.release.v1.*.v1 ]] || continue
+    name=${name#sh.helm.release.v1.}
+    echo "==> Clearing the unfinished Helm install of ${name%.v1} in ${ns}"
+    kubectl delete secret -n "${ns}" "sh.helm.release.v1.${name}" >/dev/null 2>&1 || true
+  done < <(kubectl get secret -A -l owner=helm,status=pending-install \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+}
 
 # plan_and_apply <name>: plan, check, apply; up to two more tries, a minute
 # apart, when the apply failed only on one of the errors above.
@@ -589,6 +607,7 @@ plan_and_apply() {
     echo "==> The apply hit a timeout talking to Azure or the cluster (attempt ${attempt}/3) -- that's usually a new"
     echo "    cluster's API server settling in. Trying again in 60s; what was created is kept."
     sleep 60
+    clear_unfinished_helm_installs
   done
 }
 

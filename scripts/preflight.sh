@@ -45,6 +45,8 @@ source "${SCRIPT_DIR}/lib/tls.sh"
 source "${SCRIPT_DIR}/lib/zones.sh"
 # shellcheck source=lib/quota.sh
 source "${SCRIPT_DIR}/lib/quota.sh"
+# shellcheck source=lib/policy.sh
+source "${SCRIPT_DIR}/lib/policy.sh"
 
 PREFLIGHT_TMP=$(mktemp -d)
 trap 'rm -rf "${PREFLIGHT_TMP:?}"' EXIT
@@ -463,6 +465,63 @@ check_quota() {
   done <<<"${rows}"
 }
 
+# Azure Policy assignments that may deny what the deploy creates
+# (lib/policy.sh). Only a warning: their other conditions aren't evaluated.
+check_policy() {
+  local sub rg dir id n rows count
+  sub=$(cfg_get subscription_id)
+  rg=$(cfg_get resource_group_name)
+  dir="${PREFLIGHT_TMP}/policy"
+  mkdir -p "${dir}"
+  if ! az policy assignment list --disable-scope-strict-match --subscription "${sub}" -o json >"${dir}/all.json" 2>/dev/null ||
+    ! policy_applicable "${dir}/all.json" "${sub}" "${rg}" >"${dir}/assignments.json"; then
+    check_warn "couldn't list the Azure Policy assignments on subscription ${sub}; a policy that denies what Ekai creates would only show in the apply."
+    return 0
+  fi
+  if [[ "$(jq 'length' "${dir}/assignments.json")" == "0" ]]; then
+    check_ok "no enforced Azure Policy assignment covers ${rg}"
+    return 0
+  fi
+  # Initiatives, then every definition they or the assignments use: the list
+  # has the built-in and this subscription's own, the rest are read one by one.
+  : >"${dir}/sets.jsonl"
+  while IFS= read -r id; do
+    az rest --method get --only-show-errors --url "https://management.azure.com${id}?api-version=2023-04-01" -o json >>"${dir}/sets.jsonl" 2>/dev/null || true
+  done < <(jq -r '.[].policyDefinitionId | select(test("/policySetDefinitions/"; "i"))' "${dir}/assignments.json" | sort -u)
+  jq -s '.' "${dir}/sets.jsonl" >"${dir}/sets.json"
+  if ! az policy definition list --subscription "${sub}" -o json >"${dir}/defs.json" 2>/dev/null; then
+    check_warn "couldn't read the Azure Policy definitions; whether a policy denies what Ekai creates wasn't checked."
+    return 0
+  fi
+  : >"${dir}/more.jsonl"
+  n=0
+  while IFS= read -r id; do
+    n=$((n + 1))
+    [[ ${n} -le 30 ]] || break
+    az rest --method get --only-show-errors --url "https://management.azure.com${id}?api-version=2023-04-01" -o json >>"${dir}/more.jsonl" 2>/dev/null || true
+  done < <(jq -r --slurpfile defs "${dir}/defs.json" '
+      ([$defs[0][].id | ascii_downcase] | map({key: ., value: true}) | from_entries) as $known
+      | [(.[].policyDefinitionId // empty | select(test("/policyDefinitions/"; "i"))), (.[].properties.policyDefinitions[]?.policyDefinitionId)]
+      | unique[] | select($known[ascii_downcase] | not)' \
+    <(jq -s '.[0] + .[1]' "${dir}/assignments.json" "${dir}/sets.json"))
+  jq -s '.[0] + .[1:]' "${dir}/defs.json" "${dir}/more.jsonl" >"${dir}/all-defs.json"
+
+  if ! rows=$(policy_denies "${dir}/assignments.json" "${dir}/all-defs.json" "${dir}/sets.json"); then
+    check_warn "couldn't evaluate the Azure Policy assignments on ${rg}; skipping that check."
+    return 0
+  fi
+  count=$(jq 'length' <<<"${rows}")
+  if [[ "${count}" == "0" ]]; then
+    check_ok "no enforced Azure Policy assignment denies the resource types Ekai creates"
+    return 0
+  fi
+  while IFS= read -r row; do
+    check_warn "${row}"
+  done < <(jq -r '.[:8][] | "Azure Policy \"\(.assignment)\" denies with \"\(.definition)\" (\(if .types == "any" then "any resource type" else .types | join(", ") end)), assigned at \(.scope). If its conditions match what Ekai creates, the apply fails part-way -- check them, or ask your Azure admins for an exemption on \($rg)."' --arg rg "${rg}" <<<"${rows}")
+  [[ ${count} -gt 8 ]] && check_warn "... and $((count - 8)) more Azure Policy deny rules like these."
+  return 0
+}
+
 # Classic Azure CNI gives pods VNet addresses, so pod_cidr only counts with overlay.
 cluster_range_settings() {
   echo "network.service_cidr"
@@ -757,6 +816,7 @@ if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get su
   check_providers
   check_zones
   check_quota
+  check_policy
   if [[ -n "$(cfg_get network.vnet_id)" ]]; then
     check_network
   fi

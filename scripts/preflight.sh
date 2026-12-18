@@ -5,8 +5,13 @@
 # Usage:  ./scripts/preflight.sh <ENV>
 #
 # Changes nothing. Checks the settings, the globally unique names, the
-# resource group, the network and a certificate you bring, printing ✓ / ⚠ / ✗
-# per check; exits 1 if anything is ✗. self-deploy.sh runs this first.
+# resource group, the availability zones, the network and a certificate you
+# bring, printing ✓ / ⚠ / ✗ per check; exits 1 if anything is ✗.
+# self-deploy.sh runs this first.
+#
+# With PREFLIGHT_FIX_FILE set (by self-deploy.sh), a zone setting that would
+# fail a new install is also written there as the {zones, enable_ha} that
+# would work, for self-deploy.sh to offer.
 #
 # Requires: terraform, jq, openssl, and az logged in to the subscription
 # (without it, the Azure checks are skipped with a warning).
@@ -36,6 +41,8 @@ source "${SCRIPT_DIR}/lib/azure.sh"
 source "${SCRIPT_DIR}/lib/net.sh"
 # shellcheck source=lib/tls.sh
 source "${SCRIPT_DIR}/lib/tls.sh"
+# shellcheck source=lib/zones.sh
+source "${SCRIPT_DIR}/lib/zones.sh"
 
 echo "==> Preflight checks for ${ENV}"
 cfg_load "${ENV}"
@@ -145,6 +152,109 @@ check_resource_group() {
   esac
 }
 
+# cluster_state: sets CLUSTER_STATE to exists, new (no cluster yet) or
+# unknown (az's error in CLUSTER_ERR). Asks Azure once.
+CLUSTER_STATE=""
+CLUSTER_ERR=""
+cluster_state() {
+  [[ -n "${CLUSTER_STATE}" ]] && return 0
+  if CLUSTER_ERR=$(az aks show --resource-group "$(cfg_get resource_group_name)" --name "$(cfg_get cluster_name)" \
+    --subscription "$(cfg_get subscription_id)" -o none 2>&1); then
+    CLUSTER_STATE=exists
+  elif grep -qE 'ResourceNotFound|ResourceGroupNotFound' <<<"${CLUSTER_ERR}"; then
+    CLUSTER_STATE=new
+  else
+    CLUSTER_STATE=unknown
+  fi
+}
+
+# The zones, VM sizes and PostgreSQL SKU against what this subscription can
+# use in the region (lib/zones.sh). A subscription limited to some of a
+# region's zones otherwise fails the apply part-way through.
+check_zones() {
+  local sub region tmp pg_file cfg plan zones problems=() problem fix what
+  sub=$(cfg_get subscription_id)
+  region=$(azure_name_key "$(cfg_get region)")
+  zones=$(cfg_get zones)
+  tmp=$(mktemp -d)
+
+  if ! zones_vm_skus "${sub}" "${region}" >"${tmp}/vm.json" 2>"${tmp}/err"; then
+    check_warn "couldn't list the VM sizes this subscription can use in ${region} ($(grep -m1 . "${tmp}/err" || echo "timed out")); skipping the zone checks."
+    rm -rf "${tmp:?}"
+    return 0
+  fi
+  pg_file="${tmp}/pg.json"
+  if ! zones_pg_skus "${sub}" "${region}" >"${pg_file}" 2>"${tmp}/err"; then
+    check_warn "couldn't list PostgreSQL's SKUs in ${region} ($(grep -m1 . "${tmp}/err" || echo "timed out")); its zones weren't checked."
+    pg_file=""
+  fi
+  cfg=$(jq -c '{zones, vm_size, app_vm_size, postgres_sku: .postgres_flexible_server_sku_name, enable_ha}' <<<"${CFG_JSON}")
+  if ! plan=$(zones_plan "${tmp}/vm.json" "${pg_file}" "${region}" "${cfg}"); then
+    check_warn "couldn't read Azure's SKU lists for ${region}; skipping the zone checks."
+    rm -rf "${tmp:?}"
+    return 0
+  fi
+  rm -rf "${tmp:?}"
+
+  while IFS=$'\t' read -r setting size state; do
+    case "${state}" in
+      missing) check_fail "${setting} ${size} isn't offered in ${region}. Set ${setting} to a size that is." ;;
+      location) check_fail "${setting} ${size} isn't available to this subscription in ${region} (NotAvailableForSubscription). Set ${setting} to another size, or ask Azure support to enable it." ;;
+    esac
+  done < <(jq -r '.vm[] | [.setting, .size, .state] | @tsv' <<<"${plan}")
+  case "$(jq -r '.pg.state' <<<"${plan}")" in
+    missing) check_fail "postgres_flexible_server_sku_name $(cfg_get postgres_flexible_server_sku_name) isn't offered in ${region}. Set it to a SKU that is (az postgres flexible-server list-skus --location ${region})." ;;
+    unknown) [[ -n "${pg_file}" ]] && check_warn "couldn't find postgres_flexible_server_sku_name $(cfg_get postgres_flexible_server_sku_name) in PostgreSQL's SKU list; its zones weren't checked." ;;
+  esac
+
+  while IFS= read -r problem; do
+    [[ -n "${problem}" ]] && problems+=("${problem}")
+  done < <(jq -r --arg region "${region}" --arg sku "$(cfg_get postgres_flexible_server_sku_name)" '
+    def list: if . == [] then "none" else join(", ") end;
+    (.bad[] as $b | .vm[] | select(.setting == $b.setting)
+      | "\(.setting) \(.size) can'\''t use zone(s) \($b.zones | join(", ")) in \($region) on this subscription (it can use: \(.zones | list))"),
+    (select(.primary_ok | not) | "PostgreSQL \($sku) can'\''t go in zone \(.primary), the first of zones (it can use: \(.pg.zones | list))"),
+    (select(.ha_ok | not) | if .pg.zone_redundant | not
+      then "enable_ha = true needs zone-redundant HA, which PostgreSQL \($sku) doesn'\''t offer in \($region)"
+      else "enable_ha = true puts the standby in zone \(.standby), which PostgreSQL \($sku) can'\''t use (it can use: \(.pg.zones | list))" end)
+  ' <<<"${plan}")
+
+  if [[ ${#problems[@]} -eq 0 ]]; then
+    if [[ "${zones}" == "[]" ]]; then
+      check_ok "zones = []: the node pools aren't pinned to zones"
+    elif [[ "$(jq '[.vm[] | select(.state == "ok")] | length' <<<"${plan}")" == "2" ]]; then
+      check_ok "vm_size and app_vm_size can use zones = ${zones} in ${region} on this subscription"
+    fi
+    return 0
+  fi
+
+  cluster_state
+  if [[ "${CLUSTER_STATE}" == "exists" ]]; then
+    for problem in "${problems[@]}"; do
+      check_warn "${problem}."
+    done
+    check_warn "the cluster already exists, so preflight doesn't change zones for you: existing node pools and the database stay where they are, but changing zones replaces every AKS node pool (all nodes are recreated). Until then, scaling out into a zone the subscription can't use fails -- ask Azure support to enable the zone, or plan that replacement."
+    return 0
+  fi
+  for problem in "${problems[@]}"; do
+    check_fail "${problem}."
+  done
+
+  fix=$(jq -c --argjson cfg "${cfg}" '.fix | if . == null then null else {zones, enable_ha: (if $cfg.enable_ha and (.enable_ha | not) then false else null end)} end' <<<"${plan}")
+  if [[ "${fix}" == "null" ]]; then
+    echo "    No zone works for both vm_size and app_vm_size (and PostgreSQL) here: pick other sizes or another region."
+    return 0
+  fi
+  what="zones = $(jq -c '.zones' <<<"${fix}")"
+  [[ "$(jq -r '.enable_ha' <<<"${fix}")" == "false" ]] && what+=" and enable_ha = false"
+  if [[ "${CLUSTER_STATE}" == "new" && "${CFG_FILE}" == *.json && -n "${PREFLIGHT_FIX_FILE:-}" ]]; then
+    jq -c '{zones} + (if .enable_ha == false then {enable_ha: false} else {} end)' <<<"${fix}" >"${PREFLIGHT_FIX_FILE}"
+    echo "    These work here: ${what}."
+  else
+    echo "    Set ${what} in ${CFG_FILE}$([[ "${CLUSTER_STATE}" == "new" && "${CFG_FILE}" == *.json ]] && echo " (self-deploy.sh offers to)")."
+  fi
+}
+
 # Classic Azure CNI gives pods VNet addresses, so pod_cidr only counts with overlay.
 cluster_range_settings() {
   echo "network.service_cidr"
@@ -191,7 +301,7 @@ check_ranges() {
 check_network() {
   local sub rg region vnet_id aks_subnet_id pg_subnet_id vnet_rg vnet_name tmp
   local vnet_json usage_json aks_json pg_json location dns peered key range other
-  local delegations nsg route_table default_hop prefix sys app max_nodes needed free aks_err
+  local delegations nsg route_table default_hop prefix sys app max_nodes needed free
   sub=$(cfg_get subscription_id)
   rg=$(cfg_get resource_group_name)
   region=$(cfg_get region)
@@ -254,9 +364,10 @@ check_network() {
 
     # First install only: on a re-run the nodes already hold their addresses.
     # Same count as modules/aks.
-    if aks_err=$(az aks show --resource-group "${rg}" --name "$(cfg_get cluster_name)" --subscription "${sub}" -o none 2>&1); then
+    cluster_state
+    if [[ "${CLUSTER_STATE}" == "exists" ]]; then
       check_ok "the cluster already exists in ${aks_subnet_id##*/} (a re-run)"
-    elif grep -qE 'ResourceNotFound|ResourceGroupNotFound' <<<"${aks_err}"; then
+    elif [[ "${CLUSTER_STATE}" == "new" ]]; then
       sys=$(cfg_get system_node_pool_max_count)
       app=$(cfg_get app_node_pool_max_count)
       max_nodes=$((sys + (sys * 6 + 9) / 10 + app + (app + 1) / 2))
@@ -275,7 +386,7 @@ check_network() {
         check_fail "${aks_subnet_id##*/} has ${free} free addresses, but up to ${max_nodes} nodes (the autoscalers' maximum plus upgrade surge) need ${needed} -- 31 each with classic Azure CNI. Use a bigger subnet, lower the node pool maximums, or set network.plugin_mode = \"overlay\" (one address per node)."
       fi
     else
-      check_warn "couldn't tell whether the cluster exists yet ($(head -1 <<<"${aks_err}")), so the free addresses in ${aks_subnet_id##*/} weren't checked."
+      check_warn "couldn't tell whether the cluster exists yet ($(head -1 <<<"${CLUSTER_ERR}")), so the free addresses in ${aks_subnet_id##*/} weren't checked."
     fi
 
     # AKS leaves a subnet's network security group alone.
@@ -432,6 +543,7 @@ check_key_vault_certificate() {
 if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get subscription_id)" >/dev/null 2>&1; then
   check_names
   check_resource_group
+  check_zones
   if [[ -n "$(cfg_get network.vnet_id)" ]]; then
     check_network
   fi

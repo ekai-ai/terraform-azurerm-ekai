@@ -43,6 +43,11 @@ source "${SCRIPT_DIR}/lib/net.sh"
 source "${SCRIPT_DIR}/lib/tls.sh"
 # shellcheck source=lib/zones.sh
 source "${SCRIPT_DIR}/lib/zones.sh"
+# shellcheck source=lib/quota.sh
+source "${SCRIPT_DIR}/lib/quota.sh"
+
+PREFLIGHT_TMP=$(mktemp -d)
+trap 'rm -rf "${PREFLIGHT_TMP:?}"' EXIT
 
 echo "==> Preflight checks for ${ENV}"
 cfg_load "${ENV}"
@@ -192,18 +197,31 @@ cluster_state() {
   fi
 }
 
+# vm_skus_file: prints the file with the region's VM SKUs (lib/zones.sh),
+# fetched once; returns 1, with az's error in ${PREFLIGHT_TMP}/vm-skus.err,
+# if it can't be.
+vm_skus_file() {
+  local f="${PREFLIGHT_TMP}/vm-skus.json"
+  if [[ ! -e "${f}.done" ]]; then
+    zones_vm_skus "$(cfg_get subscription_id)" "$(azure_name_key "$(cfg_get region)")" >"${f}" 2>"${PREFLIGHT_TMP}/vm-skus.err" || : >"${f}"
+    : >"${f}.done"
+  fi
+  [[ -s "${f}" ]] || return 1
+  echo "${f}"
+}
+
 # The zones, VM sizes and PostgreSQL SKU against what this subscription can
 # use in the region (lib/zones.sh). A subscription limited to some of a
 # region's zones otherwise fails the apply part-way through.
 check_zones() {
-  local sub region tmp pg_file cfg plan zones problems=() problem fix what
+  local sub region tmp vm_skus pg_file cfg plan zones problems=() problem fix what
   sub=$(cfg_get subscription_id)
   region=$(azure_name_key "$(cfg_get region)")
   zones=$(cfg_get zones)
   tmp=$(mktemp -d)
 
-  if ! zones_vm_skus "${sub}" "${region}" >"${tmp}/vm.json" 2>"${tmp}/err"; then
-    check_warn "couldn't list the VM sizes this subscription can use in ${region} ($(grep -m1 . "${tmp}/err" || echo "timed out")); skipping the zone checks."
+  if ! vm_skus=$(vm_skus_file); then
+    check_warn "couldn't list the VM sizes this subscription can use in ${region} ($(grep -m1 . "${PREFLIGHT_TMP}/vm-skus.err" || echo "timed out")); skipping the zone checks."
     rm -rf "${tmp:?}"
     return 0
   fi
@@ -213,7 +231,7 @@ check_zones() {
     pg_file=""
   fi
   cfg=$(jq -c '{zones, vm_size, app_vm_size, postgres_sku: .postgres_flexible_server_sku_name, enable_ha}' <<<"${CFG_JSON}")
-  if ! plan=$(zones_plan "${tmp}/vm.json" "${pg_file}" "${region}" "${cfg}"); then
+  if ! plan=$(zones_plan "${vm_skus}" "${pg_file}" "${region}" "${cfg}"); then
     check_warn "couldn't read Azure's SKU lists for ${region}; skipping the zone checks."
     rm -rf "${tmp:?}"
     return 0
@@ -400,6 +418,49 @@ check_providers() {
   else
     check_warn "these resource providers aren't registered yet: ${missing}. self-deploy.sh registers them."
   fi
+}
+
+# vCPU quota (lib/quota.sh). On a new install the pools' minimum has to fit
+# in what's free; their peak (the autoscalers' maximum plus upgrade surge)
+# not fitting is a warning. Once the cluster exists its own nodes are in the
+# usage, so only the peak against the limit is looked at.
+check_quota() {
+  local sub region vm_skus cfg rows usage row name limit used free start peak
+  sub=$(cfg_get subscription_id)
+  region=$(azure_name_key "$(cfg_get region)")
+  if ! vm_skus=$(vm_skus_file); then
+    check_warn "couldn't list the VM sizes in ${region}, so the vCPU quota wasn't checked."
+    return 0
+  fi
+  usage="${PREFLIGHT_TMP}/usage.json"
+  if ! az vm list-usage --location "${region}" --subscription "${sub}" -o json >"${usage}" 2>/dev/null; then
+    check_warn "couldn't read the vCPU quota in ${region} (az vm list-usage); it wasn't checked."
+    return 0
+  fi
+  cfg=$(jq -c '{vm_size, app_vm_size, system_min: .system_node_pool_min_count, system_max: .system_node_pool_max_count,
+    app_min: .app_node_pool_min_count, app_max: .app_node_pool_max_count}' <<<"${CFG_JSON}")
+  if ! rows=$(quota_plan "${vm_skus}" "${usage}" "${cfg}" | jq -c '.[]'); then
+    check_warn "couldn't read the vCPU quota in ${region}; it wasn't checked."
+    return 0
+  fi
+  cluster_state
+  while IFS= read -r row; do
+    [[ -n "${row}" ]] || continue
+    IFS=$'\t' read -r name limit used free start peak < <(jq -r '[.name, .limit, .used, .free, .start, .peak] | @tsv' <<<"${row}")
+    if [[ "${CLUSTER_STATE}" == "exists" ]]; then
+      if [[ ${limit} -lt ${peak} ]]; then
+        check_warn "${name} quota in ${region} is ${limit}, but the node pools at their maximum plus upgrade surge need ${peak}. Request an increase (Azure portal: Quotas > Compute) or lower the node pool maximums."
+      else
+        check_ok "${name} quota in ${region}: ${limit}, enough for the node pools' peak (${peak})"
+      fi
+    elif [[ ${free} -lt ${start} ]]; then
+      check_fail "${name} quota in ${region}: ${free} free of ${limit} (${used} in use), but the node pools need ${start} to start. Request an increase (Azure portal: Quotas > Compute), pick another vm_size/app_vm_size, or lower the node pool minimums."
+    elif [[ ${free} -lt ${peak} ]]; then
+      check_warn "${name} quota in ${region}: ${free} free of ${limit}, enough to start (${start}) but not for the autoscalers' maximum plus upgrade surge (${peak}): scaling out or upgrading can stall. Request an increase (Azure portal: Quotas > Compute) or lower the node pool maximums."
+    else
+      check_ok "${name} quota in ${region}: ${free} free, enough for the node pools' peak (${peak})"
+    fi
+  done <<<"${rows}"
 }
 
 # Classic Azure CNI gives pods VNet addresses, so pod_cidr only counts with overlay.
@@ -695,6 +756,7 @@ if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get su
   check_app_registration
   check_providers
   check_zones
+  check_quota
   if [[ -n "$(cfg_get network.vnet_id)" ]]; then
     check_network
   fi

@@ -570,12 +570,64 @@ remove_legacy_minio_settings() {
   rm -f "${secret_file}"
 }
 
+# Errors from a new cluster's API server, or a dropped connection, that a
+# second apply gets past: nothing is wrong with the settings.
+TRANSIENT_APPLY_ERRORS='Client\.Timeout|failed to download openapi|context deadline exceeded|http2: client connection lost|connection reset by peer|TLS handshake timeout|HTTP response was nil|i/o timeout'
+
+# A Helm install cut off by one of those errors stays "pending-install" in
+# the cluster but never reaches Terraform's state, so the next apply fails
+# with "cannot re-use a name that is still in use". Removes the release
+# record of such unfinished first installs (revision 1 only) so the retry
+# installs them again; their objects carry Helm's labels and are adopted.
+# Succeeds only if it removed one.
+clear_unfinished_helm_installs() {
+  local ns name cleared=1
+  az aks get-credentials --name "$(cfg_get cluster_name)" --resource-group "${RESOURCE_GROUP_NAME}" \
+    --file "${KUBECONFIG}" --overwrite-existing >/dev/null 2>&1 || return 1
+  while read -r ns name; do
+    [[ "${name}" == sh.helm.release.v1.*.v1 ]] || continue
+    name=${name#sh.helm.release.v1.}
+    echo "==> Clearing the unfinished Helm install of ${name%.v1} in ${ns}"
+    kubectl delete secret -n "${ns}" "sh.helm.release.v1.${name}" >/dev/null 2>&1 && cleared=0
+  done < <(kubectl get secret -A -l owner=helm,status=pending-install \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+  return "${cleared}"
+}
+
+# plan_and_apply <name>: plan, check, apply; up to two more tries, a minute
+# apart, when the apply failed only on one of the errors above.
+plan_and_apply() {
+  local attempt log="${PLAN_DIR}/$1.log"
+  for attempt in 1 2 3; do
+    if plan_and_apply_once "$1" 2>&1 | tee "${log}"; then
+      return 0
+    fi
+    [[ ${attempt} -eq 3 ]] && exit 1
+    if grep -qE "${TRANSIENT_APPLY_ERRORS}" "${log}"; then
+      echo
+      echo "==> The apply hit a timeout talking to Azure or the cluster (attempt ${attempt}/3) -- that's usually a new"
+      echo "    cluster's API server settling in. Trying again in 60s; what was created is kept."
+      sleep 60
+      clear_unfinished_helm_installs || true
+    # A release an earlier timeout left half-installed: worth a retry only if
+    # it was that and got cleared. A deployed or failed release with the name
+    # would just fail the same way again.
+    elif grep -q "cannot re-use a name that is still in use" "${log}" && clear_unfinished_helm_installs; then
+      echo "==> Trying again (attempt $((attempt + 1))/3)."
+    else
+      exit 1
+    fi
+  done
+}
+
 # Stops before applying a plan that deletes or replaces data that doesn't
 # come back (lib/plan.sh): a settings change can do that.
-plan_and_apply() {
+plan_and_apply_once() {
   local plan_file="${PLAN_DIR}/$1.tfplan" destructive
-  terraform plan -input=false -compact-warnings -var-file="${CFG_FILE}" -out="${plan_file}"
-  destructive=$(plan_destructive_changes "${plan_file}")
+  # Runs as an if condition in plan_and_apply, where set -e is off: each
+  # step returns on failure itself.
+  terraform plan -input=false -compact-warnings -var-file="${CFG_FILE}" -out="${plan_file}" || return 1
+  destructive=$(plan_destructive_changes "${plan_file}") || return 1
   if [[ -n "${destructive}" && "${ALLOW_REPLACE}" -ne 1 ]]; then
     echo
     echo "ERROR: this plan would delete or replace things whose data doesn't come back:"
@@ -583,9 +635,9 @@ plan_and_apply() {
     echo "  Usually a setting changed that can only be applied by recreating them."
     echo "  Nothing was changed. Undo that setting -- or, if losing that data is"
     echo "  really intended, re-run with --allow-replace."
-    exit 1
+    return 1
   fi
-  terraform apply -input=false -compact-warnings "${plan_file}"
+  terraform apply -input=false -compact-warnings "${plan_file}" || return 1
 }
 
 # Older state names gavinbunney/kubectl. Skipped on empty state: state

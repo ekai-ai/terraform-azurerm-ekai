@@ -115,19 +115,30 @@ zones_apply_fix() {
   local file="$1" fix="$2" tmp
   tmp=$(mktemp "${file}.XXXXXX") || return 1
   chmod 600 "${tmp}"
-  if ! jq --argjson fix "${fix}" '.zones = $fix.zones | if $fix.enable_ha == false then .enable_ha = false else . end' "${file}" >"${tmp}"; then
+  if ! jq --argjson fix "${fix}" '. + $fix' "${file}" >"${tmp}"; then
     rm -f "${tmp}"
     return 1
   fi
   mv "${tmp}" "${file}"
 }
 
+# zones_fix_what <fix JSON>: the fix as "key = value and ...".
+zones_fix_what() {
+  jq -r 'to_entries | map("\(.key) = \(.value | tojson)") | join(" and ")' <<<"$1"
+}
+
+# zones_add_fix <fix file> <fix JSON>: merges the fix into the file.
+zones_add_fix() {
+  local merged
+  merged=$(jq -c -s --argjson add "$2" '(.[0] // {}) + $add' "$1" 2>/dev/null) || merged=$(jq -c -n --argjson add "$2" '$add')
+  echo "${merged}" >"$1"
+}
+
 # zones_offer_fix <settings file> <fix JSON>: asks on the terminal whether to
 # write the fix. Returns 1 if it isn't written (no, or no terminal).
 zones_offer_fix() {
   local file="$1" fix="$2" what answer
-  what="zones = $(jq -c '.zones' <<<"${fix}")"
-  [[ "$(jq -r '.enable_ha' <<<"${fix}")" == "false" ]] && what+=" and enable_ha = false"
+  what=$(zones_fix_what "${fix}")
   if ! { : </dev/tty; } 2>/dev/null; then
     echo "No terminal to ask on: set ${what} in ${file} and run again."
     return 1
@@ -141,21 +152,27 @@ zones_offer_fix() {
   echo "==> Updated ${file}: ${what}"
 }
 
-# zones_suggest_sizes <vm skus file> <size>: up to four D-series sizes this
-# subscription can use in the region with the same vCPUs and CPU type as
-# <size>, the same letters (e.g. "as") first. Prints them comma-separated.
+# zones_suggest_sizes <vm skus file> <size> [family to put last]: up to four
+# D-series sizes this subscription can use in the region with the same vCPUs
+# and CPU type as <size>, one per line: the same letters (e.g. "as") first,
+# sizes of <family> last (so two pools needn't share one family's quota).
 zones_suggest_sizes() {
-  jq -r --arg size "$2" '
+  jq -r --arg size "$2" --arg avoid "${3:-}" '
     def cap($n): [.capabilities[]? | select(.name == $n) | .value][0];
     def letters: (.name | ascii_downcase | capture("^standard_d[0-9]+(?<l>[a-z]*)_") .l) // "";
     (map(select((.name | ascii_downcase) == ($size | ascii_downcase))) | first) as $want
-    | if $want == null then "" else
+    | if $want == null then empty else
         ($want | cap("vCPUs")) as $v | (($want | cap("CpuArchitectureType")) // "x64") as $arch
         | ($want | letters) as $l
         | [.[] | select((.restrictions // []) | length == 0)
             | select(.name | test("^Standard_D"))
             | select(cap("vCPUs") == $v and ((cap("CpuArchitectureType") // "x64") == $arch) and cap("PremiumIO") == "True")
-            | {name, same: (letters == $l)}]
-        | unique_by(.name) | sort_by((.same | not), .name) | .[:4] | map(.name) | join(", ")
+            | {name, same: (letters == $l), avoid: (.family == $avoid)}]
+        | unique_by(.name) | sort_by(.avoid, (.same | not), .name) | .[:4][] | .name
       end' "$1" 2>/dev/null || true
+}
+
+# zones_size_family <vm skus file> <size>: the size's quota family.
+zones_size_family() {
+  jq -r --arg size "$2" 'map(select((.name | ascii_downcase) == ($size | ascii_downcase)))[0].family // empty' "$1" 2>/dev/null || true
 }

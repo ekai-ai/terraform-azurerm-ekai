@@ -7,7 +7,8 @@
 #         env/<ENV>.tfvars.json or env/<ENV>.tfvars (e.g. customer)
 #
 # Steps:
-#   0. Checks the settings and any certificate you bring (preflight.sh).
+#   0. Checks the settings and any certificate you bring (preflight.sh). On a
+#      new install, offers to fix zones the subscription can't use.
 #   1. Registers the Azure resource providers Terraform needs.
 #   2. Creates (or reuses) the resource group, tagged ekai-managed=<env_name>.
 #   3. Creates a scoped deployer Service Principal with just the roles
@@ -63,6 +64,8 @@ source "${SCRIPT_DIR}/lib/config.sh"
 source "${SCRIPT_DIR}/lib/plan.sh"
 # shellcheck source=lib/azure.sh
 source "${SCRIPT_DIR}/lib/azure.sh"
+# shellcheck source=lib/zones.sh
+source "${SCRIPT_DIR}/lib/zones.sh"
 cfg_load "${ENV}"
 
 echo "════════════════════════════════════════════════════════════════"
@@ -106,7 +109,25 @@ if [[ "$(cfg_get cicd_provider)" == "none" ]]; then
   echo "    submodules generate DB/ArgoCD credentials directly, no master secret needed."
 fi
 
-"${SCRIPT_DIR}/preflight.sh" "${ENV}"
+# A zone setting that would fail a new install comes back in ZONE_FIX: on a
+# yes, it's written to the settings file and preflight runs again.
+ZONE_FIX=$(mktemp)
+if ! PREFLIGHT_FIX_FILE="${ZONE_FIX}" "${SCRIPT_DIR}/preflight.sh" "${ENV}"; then
+  if [[ ! -s "${ZONE_FIX}" ]]; then
+    rm -f "${ZONE_FIX}"
+    exit 1
+  fi
+  echo
+  if ! zones_offer_fix "${CFG_FILE}" "$(cat "${ZONE_FIX}")"; then
+    rm -f "${ZONE_FIX}"
+    exit 1
+  fi
+  rm -f "${ZONE_FIX}"
+  cfg_load "${ENV}"
+  echo
+  "${SCRIPT_DIR}/preflight.sh" "${ENV}"
+fi
+rm -f "${ZONE_FIX}"
 echo
 
 OUT_DIR="${REPO_ROOT}/.self-deploy"

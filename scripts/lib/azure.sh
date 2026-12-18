@@ -227,7 +227,9 @@ resource_group_mode() {
 # on the group. Each type is granted whole (`<type>/*`, as Azure's built-in
 # roles do) because listing every sub-action would break with each API
 # addition. The privateDnsOperation* entries are how Terraform polls a private
-# DNS zone change.
+# DNS zone change. AKS's monitoring add-on (oms_agent) writes the Container
+# Insights solution and its data collection rule as the caller, so those are
+# here too, or the cluster create fails with LinkedAuthorizationFailed.
 deployer_role_name() { echo "Ekai deployer (${1})"; }
 DEPLOYER_ROLE_ACTIONS='[
   "Microsoft.Resources/subscriptions/resourceGroups/read",
@@ -243,6 +245,9 @@ DEPLOYER_ROLE_ACTIONS='[
   "Microsoft.Network/privateDnsOperationStatuses/*",
   "Microsoft.Network/dnsZones/*",
   "Microsoft.OperationalInsights/workspaces/*",
+  "Microsoft.OperationsManagement/solutions/*",
+  "Microsoft.Insights/dataCollectionRules/*",
+  "Microsoft.Insights/dataCollectionRuleAssociations/*",
   "Microsoft.Insights/diagnosticSettings/*"
 ]'
 # Every role an azurerm_role_assignment in the self-service path assigns.

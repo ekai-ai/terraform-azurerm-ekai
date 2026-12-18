@@ -12,6 +12,11 @@ its roles. Never runs `terraform apply` itself. Grant it:
 Owner                              # subscription scope
 ```
 
+`preflight.sh` only reads; its zone checks read the region's VM SKU list
+(`Microsoft.Compute/skus/read`) and PostgreSQL's capabilities
+(`Microsoft.DBforPostgreSQL/locations/capabilities/read`), both in Owner and
+Reader.
+
 Azure RBAC has no built-in role narrower than Owner that can both create
 arbitrary resources (resource group, storage account, resource provider
 registration) **and** create role assignments (granting the deployer SP its

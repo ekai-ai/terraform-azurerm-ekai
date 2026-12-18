@@ -151,7 +151,7 @@ data "azurerm_subnet" "postgres" {
 # client networks do exactly that.
 check "vnet_dns_servers" {
   assert {
-    condition     = length(try(data.azurerm_virtual_network.existing[0].dns_servers, [])) == 0
-    error_message = "network.vnet_id uses its own DNS servers (${join(", ", try(data.azurerm_virtual_network.existing[0].dns_servers, []))}). The cluster can only resolve the PostgreSQL server if they forward *.postgres.database.azure.com to Azure DNS (168.63.129.16)."
+    condition     = length(coalesce(try(data.azurerm_virtual_network.existing[0].dns_servers, null), [])) == 0
+    error_message = "network.vnet_id uses its own DNS servers (${join(", ", coalesce(try(data.azurerm_virtual_network.existing[0].dns_servers, null), []))}). The cluster can only resolve the PostgreSQL server if they forward *.postgres.database.azure.com to Azure DNS (168.63.129.16)."
   }
 }

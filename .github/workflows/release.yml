@@ -1,0 +1,22 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # gh is preinstalled on GitHub's runners, and works from the API alone:
+      # no checkout needed. A tag with a hyphen (v0.3.0-rc.1) is a prerelease,
+      # which GitHub's "latest release" -- what install.sh downloads -- skips.
+      - run: |
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}"
+        env:
+          GH_TOKEN: ${{ github.token }}

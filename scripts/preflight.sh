@@ -847,8 +847,13 @@ case "${TLS_SOURCE}" in
     ;;
 esac
 
+case ${CHECK_WARNINGS} in
+  0) WARNINGS="" ;;
+  1) WARNINGS=" 1 warning (⚠) to read." ;;
+  *) WARNINGS=" ${CHECK_WARNINGS} warnings (⚠) to read." ;;
+esac
 if [[ ${CHECK_FAILURES} -gt 0 ]]; then
-  echo "✗ Preflight failed -- fix the ✗ above and run again. Nothing was created."
+  echo "✗ Preflight failed: ${CHECK_FAILURES} to fix (✗).${WARNINGS} Fix them and run again. Nothing was created."
   exit 1
 fi
-echo "✓ Preflight passed."
+echo "✓ Preflight passed.${WARNINGS}"

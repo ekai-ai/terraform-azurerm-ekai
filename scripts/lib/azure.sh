@@ -238,3 +238,10 @@ DEPLOYER_ASSIGNABLE_ROLE_IDS=(
   "${DNS_ZONE_CONTRIBUTOR_ROLE_ID}"
   "${ACR_PULL_ROLE_ID}"
 )
+
+# token_claims [<subscription>]: the claims of az's ARM access token, as JSON
+# (never the token itself); nothing if it can't be read.
+token_claims() {
+  az account get-access-token ${1:+--subscription "$1"} --query accessToken -o tsv 2>/dev/null \
+    | jq -R 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | . + ("=" * ((4 - length % 4) % 4)) | @base64d | fromjson' 2>/dev/null || true
+}

@@ -126,7 +126,7 @@ env/
 scripts/
   self-deploy.sh            # resource-provider registration + SP setup + both terraform applies, guided
   self-deploy-destroy.sh     # both terraform destroys + optional cleanup
-  preflight.sh               # read-only settings + certificate checks, run first by self-deploy.sh
+  preflight.sh               # read-only checks (settings, login, roles, Entra app, providers, zones, quota, policy, network, certificate), run first by self-deploy.sh
   init-state-backend.sh      # creates the Terraform state storage account + both backend configs
   lib/config.sh              # reads env/<name>.tfvars(.json) through `terraform console`: defaults and validations included
   lib/checks.sh              # the ✓ / ⚠ / ✗ lines preflight.sh and self-deploy.sh print
@@ -135,6 +135,8 @@ scripts/
   lib/azure.sh               # role grants, custom roles, the resource group's mode; shared by the scripts
   lib/net.sh                 # IPv4 range overlap, for preflight.sh's network checks
   lib/zones.sh               # the zones the subscription can use per VM size / PostgreSQL SKU; the fix self-deploy.sh offers
+  lib/quota.sh               # vCPU quota the node pools need, per VM family and in total
+  lib/policy.sh              # Azure Policy assignments whose deny effect may hit what the deploy creates
 tests/              # `terraform test` -- every tls.source and the network settings, with mocked providers
 ```
 

@@ -4,10 +4,10 @@
 # limited to some of a region's zones; AKS then fails with
 # AvailabilityZoneNotSupported.
 
-# _zones_timeout: `timeout 120` where there is one (not on stock macOS).
+# _zones_timeout: `timeout 300` where there is one (not on stock macOS).
 _zones_timeout() {
   if command -v timeout >/dev/null 2>&1; then
-    timeout 120 "$@"
+    timeout 300 "$@"
   else
     "$@"
   fi

@@ -697,7 +697,7 @@ else
     kubectl get secret "${TLS_NAME}" -n "${TLS_NAMESPACE}" -o jsonpath='{.data.tls\.crt}' | openssl base64 -d -A >"${TLS_CHECK_DIR}/tls.crt"
     kubectl get secret "${TLS_NAME}" -n "${TLS_NAMESPACE}" -o jsonpath='{.data.tls\.key}' | openssl base64 -d -A >"${TLS_CHECK_DIR}/tls.key"
     echo "==> Checking the certificate the ingresses will serve:"
-    tls_check_pem "${TLS_CHECK_DIR}/tls.crt" "${TLS_CHECK_DIR}/tls.key" "${DNS_ZONE}" \
+    PREFLIGHT_VERBOSE=1 tls_check_pem "${TLS_CHECK_DIR}/tls.crt" "${TLS_CHECK_DIR}/tls.key" "${DNS_ZONE}" \
       "portal.${DNS_ZONE}" "backend.${DNS_ZONE}" "erd.${DNS_ZONE}" "$(cfg_get argocd_ingress_host)"
     rm -rf "${TLS_CHECK_DIR:?}"
     if [[ ${CHECK_FAILURES} -gt 0 ]]; then

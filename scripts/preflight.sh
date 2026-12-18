@@ -199,6 +199,29 @@ cluster_state() {
   fi
 }
 
+# PostgreSQL server names are global, and a destroyed server keeps its name
+# while Azure drops it (ServerDropping) -- a quick redeploy of the same env
+# then fails at the PostgreSQL step.
+check_postgres_name() {
+  local sub rg region name available state
+  sub=$(cfg_get subscription_id)
+  rg=$(cfg_get resource_group_name)
+  region=$(azure_name_key "$(cfg_get region)")
+  name="ekai-$(cfg_get env_name)-db-$(cfg_get region)"
+  if state=$(az postgres flexible-server show --name "${name}" --resource-group "${rg}" --subscription "${sub}" --query state -o tsv 2>/dev/null); then
+    check_ok "PostgreSQL server ${name} already exists in ${rg} (a re-run, state ${state})"
+    return 0
+  fi
+  available=$(az rest --method post --only-show-errors \
+    --uri "https://management.azure.com/subscriptions/${sub}/providers/Microsoft.DBforPostgreSQL/locations/${region}/checkNameAvailability?api-version=2024-08-01" \
+    --body "{\"name\": \"${name}\", \"type\": \"Microsoft.DBforPostgreSQL/flexibleServers\"}" --query nameAvailable -o tsv 2>/dev/null || true)
+  case "${available}" in
+    true) check_ok "PostgreSQL server name ${name} is free" ;;
+    false) check_fail "PostgreSQL server name ${name} is taken. If this env was destroyed in the last hour or so, Azure is still dropping the old server -- wait and run again; otherwise pick a different env_name (server names are global)." ;;
+    *) check_warn "couldn't check whether PostgreSQL server name ${name} is free (Microsoft.DBforPostgreSQL may not be registered in this subscription yet)." ;;
+  esac
+}
+
 # vm_skus_file: prints the file with the region's VM SKUs (lib/zones.sh),
 # fetched once; returns 1, with az's error in ${PREFLIGHT_TMP}/vm-skus.err,
 # if it can't be.
@@ -232,6 +255,8 @@ check_zones() {
   if ! zones_pg_skus "${sub}" "${region}" >"${pg_file}" 2>"${tmp}/err"; then
     check_warn "couldn't list PostgreSQL's SKUs in ${region} ($(grep -m1 . "${tmp}/err" || echo "timed out")); its zones weren't checked."
     pg_file=""
+  elif [[ "$(jq -r '.[0].restricted // empty' "${pg_file}")" == "Enabled" ]]; then
+    check_fail "PostgreSQL Flexible Server is restricted for this subscription in ${region}. Pick another region, or ask Azure support to enable it (quota request: PostgreSQL Flexible Server, region access)."
   fi
   cfg=$(jq -c '{zones, vm_size, app_vm_size, postgres_sku: .postgres_flexible_server_sku_name, enable_ha}' <<<"${CFG_JSON}")
   if ! plan=$(zones_plan "${vm_skus}" "${pg_file}" "${region}" "${cfg}"); then
@@ -811,6 +836,7 @@ check_key_vault_certificate() {
 if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get subscription_id)" >/dev/null 2>&1; then
   check_login
   check_names
+  check_postgres_name
   check_resource_group
   check_roles
   check_app_registration
@@ -854,7 +880,7 @@ case ${CHECK_WARNINGS} in
   *) WARNINGS=" ${CHECK_WARNINGS} warnings (⚠) to read." ;;
 esac
 if [[ ${CHECK_FAILURES} -gt 0 ]]; then
-  echo "✗ Preflight failed: ${CHECK_FAILURES} to fix (✗), ${CHECK_PASSED} OK.${WARNINGS} Fix them and run again. Nothing was created."
+  echo "${C_RED}✗ Preflight failed: ${CHECK_FAILURES} to fix (✗), ${CHECK_PASSED} OK.${WARNINGS} Fix them and run again. Nothing was created.${C_OFF}"
   exit 1
 fi
-echo "✓ Preflight passed: ${CHECK_PASSED} checks OK.${WARNINGS}"
+echo "${C_GREEN}✓ Preflight passed: ${CHECK_PASSED} checks OK.${C_OFF}${WARNINGS}"

@@ -53,7 +53,7 @@ trap 'rm -rf "${PREFLIGHT_TMP:?}"' EXIT
 
 echo "==> Preflight checks for ${ENV}"
 cfg_load "${ENV}"
-echo "  ✓ settings in ${CFG_FILE} are valid"
+check_ok "settings in ${CFG_FILE} are valid"
 
 DNS_ZONE=$(cfg_get dns_zone)
 TLS_SOURCE=$(cfg_get tls.source)
@@ -205,6 +205,7 @@ cluster_state() {
 vm_skus_file() {
   local f="${PREFLIGHT_TMP}/vm-skus.json"
   if [[ ! -e "${f}.done" ]]; then
+    echo "  … reading the VM sizes available in $(cfg_get region) (Azure can take a minute)" >&2
     zones_vm_skus "$(cfg_get subscription_id)" "$(azure_name_key "$(cfg_get region)")" >"${f}" 2>"${PREFLIGHT_TMP}/vm-skus.err" || : >"${f}"
     : >"${f}.done"
   fi
@@ -829,7 +830,7 @@ fi
 
 case "${TLS_SOURCE}" in
   letsencrypt)
-    echo "  ✓ TLS: Let's Encrypt issues and renews the certificate for *.${DNS_ZONE}"
+    check_ok "TLS: Let's Encrypt issues and renews the certificate for *.${DNS_ZONE}"
     ;;
   file)
     CERT_FILE=$(cfg_path tls.cert_file)
@@ -853,7 +854,7 @@ case ${CHECK_WARNINGS} in
   *) WARNINGS=" ${CHECK_WARNINGS} warnings (⚠) to read." ;;
 esac
 if [[ ${CHECK_FAILURES} -gt 0 ]]; then
-  echo "✗ Preflight failed: ${CHECK_FAILURES} to fix (✗).${WARNINGS} Fix them and run again. Nothing was created."
+  echo "✗ Preflight failed: ${CHECK_FAILURES} to fix (✗), ${CHECK_PASSED} OK.${WARNINGS} Fix them and run again. Nothing was created."
   exit 1
 fi
-echo "✓ Preflight passed.${WARNINGS}"
+echo "✓ Preflight passed: ${CHECK_PASSED} checks OK.${WARNINGS}"

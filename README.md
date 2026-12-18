@@ -143,7 +143,9 @@ openssl pkcs12 -in cert.pfx -nocerts -nodes -out env/<name>-tls/privkey.pem
 
 `./scripts/preflight.sh <name>` checks your settings and the certificate —
 the key matches, it isn't expired, it covers the hostnames, the chain — and
-changes nothing. `self-deploy.sh` runs it first.
+changes nothing. `self-deploy.sh` runs it first. It prints only warnings (⚠)
+and problems (✗) plus a count of the checks that passed;
+`PREFLIGHT_VERBOSE=1 ./scripts/preflight.sh <name>` lists every check.
 
 Before anything is created it also checks your az login (your own account,
 with MFA), that you can create resources and assign roles on the subscription

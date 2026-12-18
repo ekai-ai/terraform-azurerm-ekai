@@ -4,8 +4,13 @@
 
 CHECK_FAILURES=0
 CHECK_WARNINGS=0
+CHECK_PASSED=0
 
-check_ok() { echo "  ✓ $*"; }
+# Passing checks are only listed with PREFLIGHT_VERBOSE=1; the summary counts them.
+check_ok() {
+  CHECK_PASSED=$((CHECK_PASSED + 1))
+  if [[ "${PREFLIGHT_VERBOSE:-0}" == 1 ]]; then echo "  ✓ $*"; fi
+}
 check_warn() {
   echo "  ⚠ $*"
   CHECK_WARNINGS=$((CHECK_WARNINGS + 1))

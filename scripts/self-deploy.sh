@@ -570,12 +570,36 @@ remove_legacy_minio_settings() {
   rm -f "${secret_file}"
 }
 
+# Errors from a new cluster's API server, or a dropped connection, that a
+# second apply gets past: nothing is wrong with the settings.
+TRANSIENT_APPLY_ERRORS='Client\.Timeout exceeded|context deadline exceeded|http2: client connection lost|connection reset by peer|TLS handshake timeout|HTTP response was nil|i/o timeout'
+
+# plan_and_apply <name>: plan, check, apply; up to two more tries, a minute
+# apart, when the apply failed only on one of the errors above.
+plan_and_apply() {
+  local attempt log="${PLAN_DIR}/$1.log"
+  for attempt in 1 2 3; do
+    if plan_and_apply_once "$1" 2>&1 | tee "${log}"; then
+      return 0
+    fi
+    if [[ ${attempt} -eq 3 ]] || ! grep -qE "${TRANSIENT_APPLY_ERRORS}" "${log}"; then
+      exit 1
+    fi
+    echo
+    echo "==> The apply hit a timeout talking to Azure or the cluster (attempt ${attempt}/3) -- that's usually a new"
+    echo "    cluster's API server settling in. Trying again in 60s; what was created is kept."
+    sleep 60
+  done
+}
+
 # Stops before applying a plan that deletes or replaces data that doesn't
 # come back (lib/plan.sh): a settings change can do that.
-plan_and_apply() {
+plan_and_apply_once() {
   local plan_file="${PLAN_DIR}/$1.tfplan" destructive
-  terraform plan -input=false -compact-warnings -var-file="${CFG_FILE}" -out="${plan_file}"
-  destructive=$(plan_destructive_changes "${plan_file}")
+  # Runs as an if condition in plan_and_apply, where set -e is off: each
+  # step returns on failure itself.
+  terraform plan -input=false -compact-warnings -var-file="${CFG_FILE}" -out="${plan_file}" || return 1
+  destructive=$(plan_destructive_changes "${plan_file}") || return 1
   if [[ -n "${destructive}" && "${ALLOW_REPLACE}" -ne 1 ]]; then
     echo
     echo "ERROR: this plan would delete or replace things whose data doesn't come back:"
@@ -583,9 +607,9 @@ plan_and_apply() {
     echo "  Usually a setting changed that can only be applied by recreating them."
     echo "  Nothing was changed. Undo that setting -- or, if losing that data is"
     echo "  really intended, re-run with --allow-replace."
-    exit 1
+    return 1
   fi
-  terraform apply -input=false -compact-warnings "${plan_file}"
+  terraform apply -input=false -compact-warnings "${plan_file}" || return 1
 }
 
 # Older state names gavinbunney/kubectl. Skipped on empty state: state

@@ -48,12 +48,18 @@ variable "enable_ha" {
   description = "Enable PostgreSQL zone-redundant high availability (standby replica in a different availability zone from the primary). Requires a General Purpose or Memory Optimized SKU -- not available on Burstable."
   type        = bool
   default     = true
+
+  validation {
+    condition     = !var.enable_ha || length(distinct(var.zones)) != 1
+    error_message = "enable_ha = true puts the standby in a second zone, but zones = ${jsonencode(var.zones)} has only one. Set enable_ha = false, or add a zone the subscription can use."
+  }
 }
 
-variable "availability_zone" {
-  description = "Which zone the primary instance pins to -- independent of enable_ha (a non-HA server can still pin to a specific zone instead of leaving it to Azure's own, unpredictable auto-assignment). Pass the same zone list root module's var.zones resolves to for AKS, e.g. its first element -- confirmed live that leaving this null on a subscription with a restricted zone set can land the server on an unsupported zone (SkuNotAvailable, a misleading error for what's actually a zone placement failure). null falls back to the previous behavior (zone \"1\" when enable_ha, otherwise Azure's own auto-assignment)."
-  type        = string
-  default     = null
+variable "zones" {
+  description = "AKS's availability zones. The primary is pinned to the first and the HA standby to the next one -- left to Azure, a subscription with a restricted zone set can get an unsupported zone (SkuNotAvailable, a misleading error for a zone placement failure). [] keeps the old behavior: zone \"1\" and standby \"2\" with enable_ha, otherwise Azure's choice."
+  type        = list(string)
+  default     = []
+  nullable    = false
 }
 
 variable "geo_redundant_backup_enabled" {

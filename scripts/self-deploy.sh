@@ -116,20 +116,36 @@ fi
 ZONE_FIX=$(mktemp)
 if [[ "${EKAI_PREFLIGHT_DONE:-}" == "${ENV}" ]]; then
   echo "==> Preflight already passed for ${ENV}; not running it again."
-elif ! PREFLIGHT_FIX_FILE="${ZONE_FIX}" "${SCRIPT_DIR}/preflight.sh" "${ENV}"; then
-  if [[ ! -s "${ZONE_FIX}" ]]; then
-    rm -f "${ZONE_FIX}"
-    exit 1
-  fi
-  echo
-  if ! zones_offer_fix "${CFG_FILE}" "$(cat "${ZONE_FIX}")"; then
-    rm -f "${ZONE_FIX}"
-    exit 1
-  fi
-  rm -f "${ZONE_FIX}"
-  cfg_load "${ENV}"
-  echo
-  "${SCRIPT_DIR}/preflight.sh" "${ENV}"
+else
+  # On a failure with a terminal: offer the zone fix if there is one, else
+  # let the user fix the settings file and run preflight again.
+  while :; do
+    : >"${ZONE_FIX}"
+    if PREFLIGHT_FIX_FILE="${ZONE_FIX}" "${SCRIPT_DIR}/preflight.sh" "${ENV}"; then
+      break
+    fi
+    echo
+    if [[ -s "${ZONE_FIX}" ]] && zones_offer_fix "${CFG_FILE}" "$(cat "${ZONE_FIX}")"; then
+      cfg_load "${ENV}"
+      echo
+      continue
+    fi
+    if ! { : </dev/tty; } 2>/dev/null; then
+      rm -f "${ZONE_FIX}"
+      exit 1
+    fi
+    read -rp "Fix what's marked ✗ in ${CFG_FILE}, then press r to run preflight again, or q to quit [q]: " PREFLIGHT_ANSWER </dev/tty
+    case "${PREFLIGHT_ANSWER}" in
+      r | R)
+        cfg_load "${ENV}"
+        echo
+        ;;
+      *)
+        rm -f "${ZONE_FIX}"
+        exit 1
+        ;;
+    esac
+  done
 fi
 rm -f "${ZONE_FIX}"
 echo

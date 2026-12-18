@@ -240,7 +240,7 @@ vm_skus_file() {
 # use in the region (lib/zones.sh). A subscription limited to some of a
 # region's zones otherwise fails the apply part-way through.
 check_zones() {
-  local sub region tmp vm_skus pg_file cfg plan zones problems=() problem fix what
+  local sub region tmp vm_skus pg_file cfg plan zones problems=() problem fix what suggest
   sub=$(cfg_get subscription_id)
   region=$(azure_name_key "$(cfg_get region)")
   zones=$(cfg_get zones)
@@ -269,7 +269,10 @@ check_zones() {
   while IFS=$'\t' read -r setting size state; do
     case "${state}" in
       missing) check_fail "${setting} ${size} isn't offered in ${region}. Set ${setting} to a size that is." ;;
-      location) check_fail "${setting} ${size} isn't available to this subscription in ${region} (NotAvailableForSubscription). Set ${setting} to another size, or ask Azure support to enable it." ;;
+      location)
+        suggest=$(zones_suggest_sizes "${vm_skus}" "${size}")
+        check_fail "${setting} ${size} isn't available to this subscription in ${region} (NotAvailableForSubscription). Set ${setting} to another size${suggest:+ -- this subscription can use ${suggest}}, or ask Azure support to enable it."
+        ;;
     esac
   done < <(jq -r '.vm[] | [.setting, .size, .state] | @tsv' <<<"${plan}")
   case "$(jq -r '.pg.state' <<<"${plan}")" in

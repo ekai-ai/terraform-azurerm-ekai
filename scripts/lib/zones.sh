@@ -140,3 +140,22 @@ zones_offer_fix() {
   zones_apply_fix "${file}" "${fix}" || { echo "ERROR: couldn't write ${file}."; return 1; }
   echo "==> Updated ${file}: ${what}"
 }
+
+# zones_suggest_sizes <vm skus file> <size>: up to four D-series sizes this
+# subscription can use in the region with the same vCPUs and CPU type as
+# <size>, the same letters (e.g. "as") first. Prints them comma-separated.
+zones_suggest_sizes() {
+  jq -r --arg size "$2" '
+    def cap($n): [.capabilities[]? | select(.name == $n) | .value][0];
+    def letters: (.name | ascii_downcase | capture("^standard_d[0-9]+(?<l>[a-z]*)_") .l) // "";
+    (map(select((.name | ascii_downcase) == ($size | ascii_downcase))) | first) as $want
+    | if $want == null then "" else
+        ($want | cap("vCPUs")) as $v | (($want | cap("CpuArchitectureType")) // "x64") as $arch
+        | ($want | letters) as $l
+        | [.[] | select((.restrictions // []) | length == 0)
+            | select(.name | test("^Standard_D"))
+            | select(cap("vCPUs") == $v and ((cap("CpuArchitectureType") // "x64") == $arch) and cap("PremiumIO") == "True")
+            | {name, same: (letters == $l)}]
+        | unique_by(.name) | sort_by((.same | not), .name) | .[:4] | map(.name) | join(", ")
+      end' "$1" 2>/dev/null || true
+}

@@ -52,6 +52,29 @@ DNS_ZONE=$(cfg_get dns_zone)
 TLS_SOURCE=$(cfg_get tls.source)
 HOSTS=("portal.${DNS_ZONE}" "backend.${DNS_ZONE}" "erd.${DNS_ZONE}" "$(cfg_get argocd_ingress_host)")
 
+# self-deploy.sh does its Azure changes as you: a service principal login is
+# usually the last run's deployer, which can't create another. MFA is read
+# from the token's amr claim, when it's there.
+check_login() {
+  local sub account type name amr
+  sub=$(cfg_get subscription_id)
+  account=$(az account show --subscription "${sub}" --query user -o json 2>/dev/null) || account='{}'
+  type=$(jq -r '.type // ""' <<<"${account}")
+  name=$(jq -r '.name // ""' <<<"${account}")
+  if [[ "${type}" == "servicePrincipal" ]]; then
+    check_fail "az is signed in as a service principal or managed identity (${name}), most likely an earlier run's deployer. self-deploy.sh needs your own account: run az login, then run this again."
+    return 0
+  fi
+  amr=$(token_claims "${sub}" | jq -r 'if (.amr | type) == "array" then .amr | join(" ") else empty end' 2>/dev/null || true)
+  if [[ -z "${amr}" ]]; then
+    check_ok "signed in to Azure as ${name}"
+  elif grep -qw mfa <<<"${amr}"; then
+    check_ok "signed in to Azure as ${name}, with MFA"
+  else
+    check_warn "signed in to Azure as ${name} without MFA (${amr}). Azure is making MFA mandatory for changes made through the CLI, so self-deploy.sh's may be refused: run az login again and complete MFA."
+  fi
+}
+
 # A name that's already this env's (a re-run) is fine.
 check_names() {
   local sub rg region sa kv kv_json kv_rg deleted_location available
@@ -541,6 +564,7 @@ check_key_vault_certificate() {
 }
 
 if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get subscription_id)" >/dev/null 2>&1; then
+  check_login
   check_names
   check_resource_group
   check_zones

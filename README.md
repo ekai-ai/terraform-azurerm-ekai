@@ -145,6 +145,14 @@ openssl pkcs12 -in cert.pfx -nocerts -nodes -out env/<name>-tls/privkey.pem
 the key matches, it isn't expired, it covers the hostnames, the chain — and
 changes nothing. `self-deploy.sh` runs it first.
 
+Before anything is created it also checks your az login (your own account,
+with MFA), that you can create resources and assign roles on the subscription
+(or the resource group), that you can register the deployer's app in Entra,
+the resource providers, the vCPU quota for both node pools (to start, and at
+their maximum plus upgrade surge), and Azure Policy assignments that deny a
+resource type the deploy creates (a warning: their other conditions aren't
+evaluated). Each ✗ says what to change; it exits non-zero only on those.
+
 It also checks `zones` against the zones your subscription can actually use
 for `vm_size`, `app_vm_size` and the PostgreSQL SKU in `region` — a
 subscription can be limited to some of a region's zones. On a new install

@@ -572,7 +572,7 @@ remove_legacy_minio_settings() {
 
 # Errors from a new cluster's API server, or a dropped connection, that a
 # second apply gets past: nothing is wrong with the settings.
-TRANSIENT_APPLY_ERRORS='Client\.Timeout exceeded|context deadline exceeded|http2: client connection lost|connection reset by peer|TLS handshake timeout|HTTP response was nil|i/o timeout|cannot re-use a name that is still in use'
+TRANSIENT_APPLY_ERRORS='Client\.Timeout|failed to download openapi|context deadline exceeded|http2: client connection lost|connection reset by peer|TLS handshake timeout|HTTP response was nil|i/o timeout|cannot re-use a name that is still in use'
 
 # A Helm install cut off by one of those errors stays "pending-install" in
 # the cluster but never reaches Terraform's state, so the next apply fails

@@ -240,7 +240,7 @@ vm_skus_file() {
 # use in the region (lib/zones.sh). A subscription limited to some of a
 # region's zones otherwise fails the apply part-way through.
 check_zones() {
-  local sub region tmp vm_skus pg_file cfg plan zones problems=() problem fix what
+  local sub region tmp vm_skus pg_file cfg plan zones problems=() problem fix what suggest size_fix other_family setting size state
   sub=$(cfg_get subscription_id)
   region=$(azure_name_key "$(cfg_get region)")
   zones=$(cfg_get zones)
@@ -266,12 +266,35 @@ check_zones() {
   fi
   rm -rf "${tmp:?}"
 
+  # A size this subscription can't use: suggest ones it can, and on a new
+  # install hand the first to self-deploy.sh to offer (vm_size's family is
+  # put last for app_vm_size, so the two pools don't share one quota).
+  size_fix="{}"
+  other_family=""
   while IFS=$'\t' read -r setting size state; do
     case "${state}" in
-      missing) check_fail "${setting} ${size} isn't offered in ${region}. Set ${setting} to a size that is." ;;
-      location) check_fail "${setting} ${size} isn't available to this subscription in ${region} (NotAvailableForSubscription). Set ${setting} to another size, or ask Azure support to enable it." ;;
+      missing | location)
+        suggest=$(zones_suggest_sizes "${vm_skus}" "${size}" "${other_family}")
+        if [[ "${state}" == "missing" ]]; then
+          check_fail "${setting} ${size} isn't offered in ${region}. Set ${setting} to a size that is."
+        else
+          check_fail "${setting} ${size} isn't available to this subscription in ${region} (NotAvailableForSubscription). Set ${setting} to another size${suggest:+ -- this subscription can use $(paste -sd, <<<"${suggest}" | sed 's/,/, /g')}, or ask Azure support to enable it."
+        fi
+        if [[ -n "${suggest}" ]]; then
+          size_fix=$(jq -c --arg k "${setting}" --arg v "$(head -1 <<<"${suggest}")" '. + {($k): $v}' <<<"${size_fix}")
+          [[ "${setting}" == "vm_size" ]] && other_family=$(zones_size_family "${vm_skus}" "$(head -1 <<<"${suggest}")")
+        fi
+        ;;
+      *) [[ "${setting}" == "vm_size" ]] && other_family=$(zones_size_family "${vm_skus}" "${size}") ;;
     esac
   done < <(jq -r '.vm[] | [.setting, .size, .state] | @tsv' <<<"${plan}")
+  if [[ "${size_fix}" != "{}" ]]; then
+    cluster_state
+    if [[ "${CLUSTER_STATE}" == "new" && "${CFG_FILE}" == *.json && -n "${PREFLIGHT_FIX_FILE:-}" ]]; then
+      zones_add_fix "${PREFLIGHT_FIX_FILE}" "${size_fix}"
+      echo "    These work here: $(zones_fix_what "${size_fix}")."
+    fi
+  fi
   case "$(jq -r '.pg.state' <<<"${plan}")" in
     missing) check_fail "postgres_flexible_server_sku_name $(cfg_get postgres_flexible_server_sku_name) isn't offered in ${region}. Set it to a SKU that is (az postgres flexible-server list-skus --location ${region})." ;;
     unknown) [[ -n "${pg_file}" ]] && check_warn "couldn't find postgres_flexible_server_sku_name $(cfg_get postgres_flexible_server_sku_name) in PostgreSQL's SKU list; its zones weren't checked." ;;
@@ -318,7 +341,7 @@ check_zones() {
   what="zones = $(jq -c '.zones' <<<"${fix}")"
   [[ "$(jq -r '.enable_ha' <<<"${fix}")" == "false" ]] && what+=" and enable_ha = false"
   if [[ "${CLUSTER_STATE}" == "new" && "${CFG_FILE}" == *.json && -n "${PREFLIGHT_FIX_FILE:-}" ]]; then
-    jq -c '{zones} + (if .enable_ha == false then {enable_ha: false} else {} end)' <<<"${fix}" >"${PREFLIGHT_FIX_FILE}"
+    zones_add_fix "${PREFLIGHT_FIX_FILE}" "$(jq -c '{zones} + (if .enable_ha == false then {enable_ha: false} else {} end)' <<<"${fix}")"
     echo "    These work here: ${what}."
   else
     echo "    Set ${what} in ${CFG_FILE}$([[ "${CLUSTER_STATE}" == "new" && "${CFG_FILE}" == *.json ]] && echo " (self-deploy.sh offers to)")."

@@ -111,8 +111,12 @@ fi
 
 # A zone setting that would fail a new install comes back in ZONE_FIX: on a
 # yes, it's written to the settings file and preflight runs again.
+# install.sh sets EKAI_PREFLIGHT_DONE=<env> when it has just run preflight
+# for this env (and the user chose to deploy), so it isn't run twice.
 ZONE_FIX=$(mktemp)
-if ! PREFLIGHT_FIX_FILE="${ZONE_FIX}" "${SCRIPT_DIR}/preflight.sh" "${ENV}"; then
+if [[ "${EKAI_PREFLIGHT_DONE:-}" == "${ENV}" ]]; then
+  echo "==> Preflight already ran in install.sh; not running it again."
+elif ! PREFLIGHT_FIX_FILE="${ZONE_FIX}" "${SCRIPT_DIR}/preflight.sh" "${ENV}"; then
   if [[ ! -s "${ZONE_FIX}" ]]; then
     rm -f "${ZONE_FIX}"
     exit 1

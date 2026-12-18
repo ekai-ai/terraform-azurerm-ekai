@@ -327,6 +327,59 @@ check_roles() {
   fi
 }
 
+# self-deploy.sh registers the deployer's app (az ad sp create-for-rbac), or
+# resets the secret of the one an earlier run registered. Tenants can turn off
+# registering apps for users; these Entra roles can still do it (role
+# template IDs).
+APP_ADMIN_ROLE_IDS='["62e90394-69f5-4237-9190-012177145e10", "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3", "158c047a-c907-4556-b7ef-446551a6b5f7"]'
+APP_DEVELOPER_ROLE_ID="cf1c38e5-3621-4004-a7cb-879624dced7c"
+check_app_registration() {
+  local sp_name caller oid _type roles admin developer app_id owners allowed
+  sp_name="ekai-terraform-${ENV}"
+  caller=$(caller_principal)
+  if [[ -z "${caller}" ]]; then
+    check_warn "couldn't resolve your az login's object ID, so whether you can register the deployer's app wasn't checked."
+    return 0
+  fi
+  IFS=$'\t' read -r oid _type <<<"${caller}"
+  # Active Entra roles only: one you'd have to activate in PIM isn't listed.
+  roles=$(az rest --method get --only-show-errors \
+    --url "https://graph.microsoft.com/v1.0/me/transitiveMemberOf/microsoft.graph.directoryRole?\$select=displayName,roleTemplateId" \
+    --query value -o json 2>/dev/null) || roles='[]'
+  admin=$(jq -r --argjson ids "${APP_ADMIN_ROLE_IDS}" '[.[] | select(.roleTemplateId as $t | $ids | index($t)) | .displayName] | first // empty' <<<"${roles}")
+  developer=$(jq -r --arg id "${APP_DEVELOPER_ROLE_ID}" '[.[] | select(.roleTemplateId == $id) | .displayName] | first // empty' <<<"${roles}")
+
+  # --display-name matches by prefix, so the exact name is picked out.
+  if ! app_id=$(az ad sp list --display-name "${sp_name}" --query "[?displayName=='${sp_name}'] | [0].appId" -o tsv 2>/dev/null); then
+    check_warn "couldn't look up service principal ${sp_name} in Entra, so whether you can register the deployer's app wasn't checked."
+    return 0
+  fi
+  if [[ -n "${app_id}" ]]; then
+    if [[ -n "${admin}" ]]; then
+      check_ok "service principal ${sp_name} exists (an earlier run); as ${admin} you can reset its secret"
+    elif ! owners=$(az ad app owner list --id "${app_id}" --query "[].id" -o tsv 2>/dev/null); then
+      check_warn "service principal ${sp_name} exists (an earlier run) and self-deploy.sh resets its secret; couldn't read its app's owners to check you can."
+    elif grep -Fxq "${oid}" <<<"${owners}"; then
+      check_ok "service principal ${sp_name} exists (an earlier run) and you own its app, so self-deploy.sh can reset its secret"
+    else
+      check_fail "service principal ${sp_name} exists (an earlier run) and self-deploy.sh resets its secret, which needs you to own its app or hold Application Administrator. Ask an owner of the app to run: az ad app owner add --id ${app_id} --owner-object-id ${oid}"
+    fi
+    return 0
+  fi
+
+  allowed=$(az rest --method get --only-show-errors --url "https://graph.microsoft.com/v1.0/policies/authorizationPolicy" \
+    --query defaultUserRolePermissions.allowedToCreateApps -o tsv 2>/dev/null || true)
+  if [[ "${allowed}" == "true" ]]; then
+    check_ok "you can register the deployer's app (${sp_name}): this tenant lets users register applications"
+  elif [[ -n "${admin}${developer}" ]]; then
+    check_ok "you can register the deployer's app (${sp_name}) as ${admin:-${developer}}"
+  elif [[ "${allowed}" == "false" ]]; then
+    check_fail "self-deploy.sh registers an app for the deployer (${sp_name}), but this tenant doesn't let users register applications and you have no Entra role that can. Ask a Global Administrator for Application Developer, then run this again."
+  else
+    check_warn "couldn't read whether this tenant lets users register applications; self-deploy.sh registers one for the deployer (${sp_name}). If it can't, you need Application Developer in Entra."
+  fi
+}
+
 # self-deploy.sh registers the resource providers that aren't yet, which
 # needs a role on the subscription (check_roles sets CAN_REGISTER).
 check_providers() {
@@ -639,6 +692,7 @@ if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get su
   check_names
   check_resource_group
   check_roles
+  check_app_registration
   check_providers
   check_zones
   if [[ -n "$(cfg_get network.vnet_id)" ]]; then

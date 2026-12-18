@@ -355,7 +355,7 @@ variable "sku_tier" {
 }
 
 variable "zones" {
-  description = "Availability zones for both AKS node pools -- spreads nodes so a single zone outage doesn't take the whole pool down. Defaults to all three; not every Azure region supports availability zones -- set to [] for one that doesn't (an unsupported zone number fails the apply outright, it does not silently fall back)."
+  description = "Availability zones for both AKS node pools -- spreads nodes so a single zone outage doesn't take the whole pool down. The PostgreSQL server goes in the first and its HA standby in the second. Defaults to all three; not every Azure region supports availability zones, and a subscription can be limited to some of them -- set to [] for a region without zones (an unsupported zone number fails the apply outright, it does not silently fall back). preflight.sh checks them against what the subscription can use."
   type        = list(string)
   default     = ["1", "2", "3"]
 }
@@ -421,9 +421,14 @@ variable "postgres_flexible_server_storage_mb" {
 }
 
 variable "enable_ha" {
-  description = "Enable PostgreSQL zone-redundant HA (standby in a different availability zone). Requires a General Purpose/Memory Optimized SKU -- not available on Burstable. Defaults to true -- this repo is for production client deployments; set false for a cheaper non-prod env (alongside a Burstable postgres_flexible_server_sku_name)."
+  description = "Enable PostgreSQL zone-redundant HA (standby in a different availability zone). Requires a General Purpose/Memory Optimized SKU -- not available on Burstable. Defaults to true -- this repo is for production client deployments; set false for a cheaper non-prod env (alongside a Burstable postgres_flexible_server_sku_name). Needs at least two zones."
   type        = bool
   default     = true
+
+  validation {
+    condition     = !var.enable_ha || length(distinct(var.zones)) != 1
+    error_message = "enable_ha = true puts the PostgreSQL standby in a second zone, but zones = ${jsonencode(var.zones)} has only one. Set enable_ha = false, or add a zone the subscription can use."
+  }
 }
 
 variable "geo_redundant_backup_enabled" {

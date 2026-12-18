@@ -125,6 +125,21 @@ rbac_admin_condition() {
   echo "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${ids}})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${ids}}))"
 }
 
+# The resource providers self-deploy.sh registers; preflight.sh checks them.
+REQUIRED_PROVIDERS=(
+  Microsoft.ContainerService
+  Microsoft.Compute  # AKS node VMs
+  Microsoft.Insights # AKS diagnostic setting + Container Insights data collection rule
+  Microsoft.KeyVault
+  Microsoft.DBforPostgreSQL
+  Microsoft.Network
+  Microsoft.ContainerRegistry
+  Microsoft.OperationalInsights
+  Microsoft.OperationsManagement
+  Microsoft.ManagedIdentity
+  Microsoft.Storage
+)
+
 KEY_VAULT_SECRETS_USER_ROLE_ID="4633458b-17de-408a-b874-0445c86b69e6"
 KEY_VAULT_SECRETS_OFFICER_ROLE_ID="b86a8fe4-44ce-4948-aee5-eccb2c155cd7"
 NETWORK_CONTRIBUTOR_ROLE_ID="4d97b98b-1d4f-4787-a291-c67834d212e7"
@@ -244,4 +259,35 @@ DEPLOYER_ASSIGNABLE_ROLE_IDS=(
 token_claims() {
   az account get-access-token ${1:+--subscription "$1"} --query accessToken -o tsv 2>/dev/null \
     | jq -R 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | . + ("=" * ((4 - length % 4) % 4)) | @base64d | fromjson' 2>/dev/null || true
+}
+
+# permissions <scope>: what your roles let you do at a scope (a subscription
+# or resource group ID), all of them, custom and through groups included, as
+# Azure's permissions API returns it.
+permissions() {
+  az rest --method get --only-show-errors \
+    --url "https://management.azure.com$1/providers/Microsoft.Authorization/permissions?api-version=2022-04-01" -o json
+}
+
+# perms_allow <action>, permissions JSON on stdin: whether one of the roles
+# allows the action without excluding it (wildcards as Azure matches them).
+perms_allow() {
+  jq -e --arg a "$1" '
+    def m($p): test("^" + ($p | ascii_downcase | gsub("\\."; "\\.") | gsub("\\*"; ".*")) + "$");
+    ($a | ascii_downcase) as $x
+    | any(.value[]; . as $e
+        | any($e.actions[]?; . as $p | $x | m($p)) and (any($e.notActions[]?; . as $p | $x | m($p)) | not))' >/dev/null
+}
+
+# role_names <subscription> <resource group>, role assignments JSON on stdin
+# (az role assignment list): yours on the subscription, above it, and on the
+# group, for a message.
+role_names() {
+  jq -r --arg sub "/subscriptions/$1" --arg rg "/subscriptions/$1/resourceGroups/$2" --arg rgname "$2" '
+    [.[] | (.scope | ascii_downcase) as $s
+     | if $s == "/" or ($s | startswith("/providers/microsoft.management/managementgroups/")) or $s == ($sub | ascii_downcase)
+       then "\(.roleDefinitionName) on the subscription"
+       elif $s == ($rg | ascii_downcase) then "\(.roleDefinitionName) on \($rgname)"
+       else empty end]
+    | unique | if . == [] then "no role on either" else join(", ") end'
 }

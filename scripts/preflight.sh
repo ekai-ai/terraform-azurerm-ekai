@@ -132,6 +132,7 @@ check_resource_group() {
     check_warn "couldn't look at resource group ${rg}; skipping its checks."
     return 0
   fi
+  RG_MODE="${mode}"
   case "${mode}" in
     new)
       check_ok "resource group ${rg} doesn't exist yet; self-deploy.sh creates it, tagged ${EKAI_MANAGED_TAG}=${env}"
@@ -275,6 +276,76 @@ check_zones() {
     echo "    These work here: ${what}."
   else
     echo "    Set ${what} in ${CFG_FILE}$([[ "${CLUSTER_STATE}" == "new" && "${CFG_FILE}" == *.json ]] && echo " (self-deploy.sh offers to)")."
+  fi
+}
+
+# The resource group's mode (lib/azure.sh), once check_resource_group has
+# looked; "" if it couldn't.
+RG_MODE=""
+
+# Whether you can make self-deploy.sh's changes: create resources and assign
+# roles, on the subscription or at least the resource group. Azure's
+# permissions API answers for every role you hold, custom ones and through
+# groups included. Sets CAN_REGISTER (yes, no, unknown): registering resource
+# providers needs the subscription.
+CAN_REGISTER=unknown
+check_roles() {
+  local sub rg sub_perms rg_perms held sub_write=no sub_grant=no rg_write=no rg_grant=no caller oid _type
+  sub=$(cfg_get subscription_id)
+  rg=$(cfg_get resource_group_name)
+  if ! sub_perms=$(permissions "/subscriptions/${sub}" 2>/dev/null); then
+    check_warn "couldn't read your permissions on subscription ${sub}, so your roles weren't checked."
+    return 0
+  fi
+  perms_allow "Microsoft.Resources/subscriptions/resourceGroups/write" <<<"${sub_perms}" && sub_write=yes
+  perms_allow "Microsoft.Authorization/roleAssignments/write" <<<"${sub_perms}" && sub_grant=yes
+  CAN_REGISTER=no
+  perms_allow "Microsoft.ContainerService/register/action" <<<"${sub_perms}" && CAN_REGISTER=yes
+  if [[ -n "${RG_MODE}" && "${RG_MODE}" != "new" ]] && rg_perms=$(permissions "/subscriptions/${sub}/resourceGroups/${rg}" 2>/dev/null); then
+    perms_allow "Microsoft.ContainerService/managedClusters/write" <<<"${rg_perms}" && rg_write=yes
+    perms_allow "Microsoft.Authorization/roleAssignments/write" <<<"${rg_perms}" && rg_grant=yes
+  fi
+
+  if [[ "${sub_write}" == "yes" && "${sub_grant}" == "yes" ]]; then
+    check_ok "you can create resources and assign roles on subscription ${sub}"
+    return 0
+  fi
+  # Only to say what you have: listing assignments is slow.
+  held="couldn't list them"
+  caller=$(caller_principal)
+  if [[ -n "${caller}" ]]; then
+    IFS=$'\t' read -r oid _type <<<"${caller}"
+    held=$(az role assignment list --assignee-object-id "${oid}" --all --include-inherited --include-groups \
+      --fill-principal-name false --subscription "${sub}" -o json 2>/dev/null | role_names "${sub}" "${rg}") || held="couldn't list them"
+  fi
+  if [[ "${rg_write}" == "yes" && "${rg_grant}" == "yes" ]]; then
+    check_warn "you can create resources and assign roles in ${rg}, but not on the whole subscription (your roles: ${held}). That's enough only if the resource providers are registered (checked below)$(cfg_bool purge_vault_on_destroy && echo ", and purge_vault_on_destroy = true needs a role on the subscription"). Otherwise ask an Owner for Owner (or Contributor + User Access Administrator) on subscription ${sub}."
+  elif [[ "${RG_MODE}" == "new" ]]; then
+    check_fail "self-deploy.sh creates resource group ${rg}, registers resource providers and assigns roles, which needs Owner (or Contributor + User Access Administrator) on subscription ${sub} (your roles: ${held}). Ask an Owner to grant it -- or to create ${rg} and give you Owner on it, if the resource providers are already registered."
+  else
+    check_fail "self-deploy.sh creates resources and assigns roles, which needs Owner (or Contributor + User Access Administrator) on subscription ${sub} or on ${rg} (your roles: ${held}). Ask an Owner to grant it."
+  fi
+}
+
+# self-deploy.sh registers the resource providers that aren't yet, which
+# needs a role on the subscription (check_roles sets CAN_REGISTER).
+check_providers() {
+  local sub states missing
+  sub=$(cfg_get subscription_id)
+  if ! states=$(az provider list --subscription "${sub}" --query "[].{namespace: namespace, state: registrationState}" -o json 2>/dev/null); then
+    check_warn "couldn't list the subscription's resource providers; self-deploy.sh registers the ones it needs."
+    return 0
+  fi
+  # az lists some namespaces in lowercase (microsoft.insights).
+  missing=$(jq -r '[.[] | {key: (.namespace | ascii_downcase), value: .state}] | from_entries as $s
+    | $ARGS.positional[] | . as $n | ($s[$n | ascii_downcase] // "NotRegistered") as $state
+    | select($state != "Registered") | "\($n) (\($state))"' --args "${REQUIRED_PROVIDERS[@]}" <<<"${states}" | paste -sd, - | sed 's/,/, /g')
+  if [[ -z "${missing}" ]]; then
+    check_ok "the resource providers Ekai needs are registered"
+  elif [[ "${CAN_REGISTER}" == "no" ]]; then
+    check_fail "these resource providers aren't registered and you can't register them: ${missing}. Ask an Owner or Contributor of subscription ${sub} to run, for each: az provider register --subscription ${sub} --namespace <name>"
+  else
+    check_warn "these resource providers aren't registered yet: ${missing}. self-deploy.sh registers them."
   fi
 }
 
@@ -567,6 +638,8 @@ if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get su
   check_login
   check_names
   check_resource_group
+  check_roles
+  check_providers
   check_zones
   if [[ -n "$(cfg_get network.vnet_id)" ]]; then
     check_network

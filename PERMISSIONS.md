@@ -12,6 +12,16 @@ its roles. Never runs `terraform apply` itself. Grant it:
 Owner                              # subscription scope
 ```
 
+`preflight.sh` only reads, with nothing beyond what any signed-in user or
+Reader has: the region's VM SKU list (`Microsoft.Compute/skus/read`),
+PostgreSQL's capabilities
+(`Microsoft.DBforPostgreSQL/locations/capabilities/read`), VM usage, resource
+providers, Azure Policy assignments and definitions, your own permissions
+(`Microsoft.Authorization/permissions` on the subscription and resource
+group), and from Microsoft Graph your active Entra roles and the tenant's
+"users can register applications" setting. A check it can't read is a ⚠,
+not a ✗.
+
 Azure RBAC has no built-in role narrower than Owner that can both create
 arbitrary resources (resource group, storage account, resource provider
 registration) **and** create role assignments (granting the deployer SP its
@@ -75,6 +85,9 @@ Ekai deployer (<env>)                     # custom role, scope: the resource gro
   Microsoft.Network/privateDnsOperationStatuses/*
   Microsoft.Network/dnsZones/*
   Microsoft.OperationalInsights/workspaces/*
+  Microsoft.OperationsManagement/solutions/*
+  Microsoft.Insights/dataCollectionRules/*
+  Microsoft.Insights/dataCollectionRuleAssociations/*
   Microsoft.Insights/diagnosticSettings/*
 Role Based Access Control Administrator   # scope: the resource group
   condition: may only assign or remove Key Vault Secrets User, Key Vault

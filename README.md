@@ -143,7 +143,24 @@ openssl pkcs12 -in cert.pfx -nocerts -nodes -out env/<name>-tls/privkey.pem
 
 `./scripts/preflight.sh <name>` checks your settings and the certificate —
 the key matches, it isn't expired, it covers the hostnames, the chain — and
-changes nothing. `self-deploy.sh` runs it first.
+changes nothing. `self-deploy.sh` runs it first. It prints only warnings (⚠)
+and problems (✗) plus a count of the checks that passed;
+`PREFLIGHT_VERBOSE=1 ./scripts/preflight.sh <name>` lists every check.
+
+Before anything is created it also checks your az login (your own account,
+with MFA), that you can create resources and assign roles on the subscription
+(or the resource group), that you can register the deployer's app in Entra,
+the resource providers, the vCPU quota for both node pools (to start, and at
+their maximum plus upgrade surge), and Azure Policy assignments that deny a
+resource type the deploy creates (a warning: their other conditions aren't
+evaluated). Each ✗ says what to change; it exits non-zero only on those.
+
+It also checks `zones` against the zones your subscription can actually use
+for `vm_size`, `app_vm_size` and the PostgreSQL SKU in `region` — a
+subscription can be limited to some of a region's zones. On a new install
+`self-deploy.sh` then offers to set `zones` (and `enable_ha = false` when
+fewer than two zones are left) in `env/<name>.tfvars.json` for you. Once the
+cluster exists it only warns: changing `zones` replaces every node pool.
 
 ### Network
 
@@ -336,10 +353,14 @@ requires. Not something to ask a real customer to grant.
 
 **`AvailabilityZoneNotSupported`** — the target region/subscription
 combination doesn't have all three availability zones available (common on
-smaller or trial subscriptions). Set `zones = ["1"]` (or whichever zone
-numbers `az vm list-skus --location <region> --query "[?name=='<vm_size>'].locationInfo[].zones" -o tsv`
-actually reports) in that env's tfvars, and `enable_ha = false` — Azure
-Postgres Flexible Server's zone-redundant HA needs 2+ zones.
+smaller or trial subscriptions). `preflight.sh` catches this before
+anything is created and names the zones that work; set `zones` to those in
+that env's tfvars (`self-deploy.sh` offers to on a new install), and
+`enable_ha = false` if only one is left — PostgreSQL's zone-redundant HA
+puts its standby in the second zone. `az vm list-skus --location <region>
+--size <vm_size> --all` shows the same: the region's zones are under
+`locationInfo`, and the ones your subscription can't use under
+`restrictions` (`type` `Zone`).
 
 **`InsufficientVCPUQuota` / cluster-autoscaler stuck in `Backoff` with
 `exceeding approved Total Regional Cores quota`** — a subscription-wide

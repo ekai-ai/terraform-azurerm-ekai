@@ -126,7 +126,7 @@ env/
 scripts/
   self-deploy.sh            # resource-provider registration + SP setup + both terraform applies, guided
   self-deploy-destroy.sh     # both terraform destroys + optional cleanup
-  preflight.sh               # read-only settings + certificate checks, run first by self-deploy.sh
+  preflight.sh               # read-only checks (settings, login, roles, Entra app, providers, zones, quota, policy, network, certificate), run first by self-deploy.sh
   init-state-backend.sh      # creates the Terraform state storage account + both backend configs
   lib/config.sh              # reads env/<name>.tfvars(.json) through `terraform console`: defaults and validations included
   lib/checks.sh              # the ✓ / ⚠ / ✗ lines preflight.sh and self-deploy.sh print
@@ -134,6 +134,9 @@ scripts/
   lib/plan.sh                # what a saved plan would destroy that can't be put back; self-deploy.sh stops on it
   lib/azure.sh               # role grants, custom roles, the resource group's mode; shared by the scripts
   lib/net.sh                 # IPv4 range overlap, for preflight.sh's network checks
+  lib/zones.sh               # the zones the subscription can use per VM size / PostgreSQL SKU; the fix self-deploy.sh offers
+  lib/quota.sh               # vCPU quota the node pools need, per VM family and in total
+  lib/policy.sh              # Azure Policy assignments whose deny effect may hit what the deploy creates
 tests/              # `terraform test` -- every tls.source and the network settings, with mocked providers
 ```
 
@@ -290,7 +293,11 @@ otherwise permissive.
   node counts don't fit. Both fail the apply with a clear Azure error
   (`AvailabilityZoneNotSupported`, `InsufficientVCPUQuota`) rather than
   silently degrading — see the README's Troubleshooting section for the
-  tfvars knobs to adjust.
+  tfvars knobs to adjust. `preflight.sh` checks `zones` against the
+  subscription's SKU restrictions for both VM sizes and the PostgreSQL SKU
+  first, and `self-deploy.sh` offers the fix on a new install. PostgreSQL's
+  primary goes in the first of `zones` and its HA standby in the next one
+  (`["1", "2", "3"]` gives `1` and `2`, as before).
 - **A freshly-created AKS control plane can briefly reject heavy calls**
   even after `azurerm_kubernetes_cluster` reports `Succeeded` — Helm's
   pre-install OpenAPI schema discovery is a common trigger. Worked around
@@ -351,7 +358,7 @@ files identically.
 | `cluster_name` | `null` → `"ekai-saas-aks-<env_name>"` | AKS cluster name |
 | `cluster_version` | `null` → AKS's default version at creation | Kubernetes version — later changes are ignored, upgrade AKS itself |
 | `sku_tier` | `"Standard"` | AKS pricing tier — `Free` has no uptime SLA |
-| `zones` | `["1", "2", "3"]` | Availability zones for both node pools — not every region/subscription supports all three, see Troubleshooting in the README |
+| `zones` | `["1", "2", "3"]` | Availability zones for both node pools; PostgreSQL's primary takes the first, its standby the next — not every region/subscription supports all three, `preflight.sh` checks them |
 | `vm_size` | `"Standard_D2as_v5"` | System node pool VM size |
 | `system_node_pool_min_count` / `max_count` | `1` / `3` | System node pool autoscaling range |
 | `app_vm_size` | `"Standard_D4as_v5"` | App (user) node pool VM size — needs enough CPU/memory for the whole app stack |
@@ -367,7 +374,7 @@ files identically.
 | `postgresql_version` | `"15"` | PostgreSQL major version |
 | `postgres_flexible_server_sku_name` | `"GP_Standard_D2s_v3"` | Must be General Purpose/Memory Optimized for `enable_ha` to be offered at all — Burstable tiers don't support zone-redundant HA |
 | `postgres_flexible_server_storage_mb` | `65536` | Allocated storage, MB |
-| `enable_ha` | `true` | Zone-redundant standby — roughly doubles cost; needs 2+ available zones |
+| `enable_ha` | `true` | Zone-redundant standby — roughly doubles cost; needs 2+ zones (rejected with a single zone) |
 | `geo_redundant_backup_enabled` | `true` | Cross-region backup copy — roughly doubles backup storage cost |
 
 ### Platform submodule (ingress, cert-manager, ESO, Redis, Neo4j, ArgoCD)

@@ -1,3 +1,11 @@
+# The primary goes in the first of AKS's zones and the HA standby in the next
+# one, so both land in zones the subscription can use. With no zones ("1",
+# "2") as before; the default ["1", "2", "3"] gives the same.
+locals {
+  primary_zone = length(var.zones) > 0 ? var.zones[0] : (var.enable_ha ? "1" : null)
+  standby_zone = length(var.zones) > 0 ? try([for z in var.zones : z if z != var.zones[0]][0], null) : "2"
+}
+
 
 
 # Skipped when the client brings their own zone (network.postgres_private_dns_zone_id).
@@ -28,14 +36,14 @@ resource "azurerm_postgresql_flexible_server" "ekai-db" {
   sku_name            = var.postgres_flexible_server_sku_name
   # Left null on a subscription with restricted zones, Azure can pick an
   # unsupported zone and fail with a misleading "SkuNotAvailable".
-  zone = var.availability_zone != null ? var.availability_zone : (var.enable_ha ? "1" : null)
+  zone = local.primary_zone
   # ZoneRedundant puts the standby in another zone, so it survives a zone
   # outage. Burstable SKUs support no HA mode: enable_ha needs a non-Burstable SKU.
   dynamic "high_availability" {
     for_each = var.enable_ha ? [1] : []
     content {
       mode                      = "ZoneRedundant"
-      standby_availability_zone = "2"
+      standby_availability_zone = local.standby_zone
     }
   }
   storage_mb            = var.postgres_flexible_server_storage_mb

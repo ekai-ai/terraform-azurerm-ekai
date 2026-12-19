@@ -178,10 +178,14 @@ ESO's role assignment like any other resource. See
 
 ## Your own VNet
 
-With `var.network.vnet_id` set, `modules/vnet` creates nothing: every
-resource in it is counted on `existing == null` (`moved.tf` keeps existing
-installs' addresses), and data sources read the client's VNet and the two
-subnets instead. Its outputs are the same either way, so `modules/aks` and
+With `var.network.vnet_id` set, `modules/vnet` creates no VNet: every
+resource of its own VNet is counted on `existing == null` (`moved.tf` keeps
+existing installs' addresses), and a data source reads the client's VNet
+instead. With `aks_subnet_id`/`postgres_subnet_id` data sources read two of
+its subnets; with `aks_subnet_cidr`/`postgres_subnet_cidr` it creates two
+there (`client_aks`, `client_postgres`, in the VNet's resource group, with a
+precondition that each range is inside the VNet), which destroy removes
+with the env. Its outputs are the same every way, so `modules/aks` and
 `modules/postgresql_server` don't need to know which it is. The database's
 private DNS zone is linked to whichever VNet it is.
 
@@ -202,17 +206,21 @@ VNet this repo creates, the cluster keeps its system-assigned identity.
 What's checked, and where:
 
 - variable validations: well-formed IDs, both subnets in the VNet and
-  different, the VNet in `subscription_id`, `dns_service_ip` inside
+  different — or two ranges that are network addresses, don't overlap, and
+  PostgreSQL's a /28 or bigger, never a mix —, the VNet in `subscription_id`, `dns_service_ip` inside
   `service_cidr`, an overlay `pod_cidr` apart from `service_cidr`.
-- `modules/vnet`: the VNet is in `region` (postcondition); a warning for
-  custom DNS servers (`check`).
+- `modules/vnet`: the VNet is in `region` (postcondition); created subnets'
+  ranges inside the VNet (preconditions); a warning for custom DNS servers
+  (`check`).
 - `modules/aks` preconditions: the service and pod ranges against the VNet's
   address space and the ranges AKS reserves; the client's subnet against the
   node pools' maximum plus upgrade surge, 31 addresses per node with classic
   Azure CNI.
 - `scripts/preflight.sh`, before anything is created: the same ranges and
   sizes, plus what Terraform can't see — free addresses, delegations, a
-  network security group or default route on the AKS subnet, peered ranges.
+  network security group or default route on the AKS subnet, peered ranges;
+  for created subnets, that their ranges overlap no existing subnet (and on
+  a re-run, that they still match the subnets created).
 
 Changing the plugin mode or the ranges later replaces the cluster, which
 `lib/plan.sh` stops; they're settings for a new install.
@@ -354,7 +362,7 @@ files identically.
 |---|---|---|
 | `vnet_cidr` | `"10.0.0.0/16"` | CIDR of the VNet this repo creates — unused with `network.vnet_id` |
 | `pub_sub_1_a_cidr` / `pri_sub_1_cidr` / `pri_sub_2_cidr` / `pri_sub_3_cidr` | `/24`, three `/22`s | Public + 3 private subnet CIDRs (AKS in `pri_sub_1`, PostgreSQL in `pri_sub_2`) — unused with `network.vnet_id` |
-| `network` | `{}` → a VNet from `vnet_cidr`, Azure CNI | `vnet_id` / `aks_subnet_id` / `postgres_subnet_id`: your own VNet and two of its subnets, all three or none. `postgres_private_dns_zone_id` (with `vnet_id`): your own private DNS zone for the database. `plugin_mode` (`""` Azure CNI, `"overlay"`), `pod_cidr` (`"10.244.0.0/16"`, overlay only), `service_cidr` (`"10.1.0.0/16"`), `dns_service_ip` (`"10.1.0.10"`). New installs only — see [Your own VNet](#your-own-vnet) |
+| `network` | `{}` → a VNet from `vnet_cidr`, Azure CNI | `vnet_id` with `aks_subnet_id` / `postgres_subnet_id` (two of its subnets) or `aks_subnet_cidr` / `postgres_subnet_cidr` (two subnets created in it). `postgres_private_dns_zone_id` (with `vnet_id`): your own private DNS zone for the database. `plugin_mode` (`""` Azure CNI, `"overlay"`), `pod_cidr` (`"10.244.0.0/16"`, overlay only), `service_cidr` (`"10.1.0.0/16"`), `dns_service_ip` (`"10.1.0.10"`). New installs only — see [Your own VNet](#your-own-vnet) |
 | `cluster_name` | `null` → `"ekai-saas-aks-<env_name>"` | AKS cluster name |
 | `cluster_version` | `null` → AKS's default version at creation | Kubernetes version — later changes are ignored, upgrade AKS itself |
 | `sku_tier` | `"Standard"` | AKS pricing tier — `Free` has no uptime SLA |

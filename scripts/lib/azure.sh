@@ -188,6 +188,21 @@ NETWORK_JOIN_ROLE_ACTIONS='[
   "Microsoft.Network/virtualNetworks/subnets/read",
   "Microsoft.Network/virtualNetworks/subnets/join/action"
 ]'
+# With network.aks_subnet_cidr/postgres_subnet_cidr Terraform creates the two
+# subnets in the VNet, and deletes them on destroy. Azure has no way to limit
+# that to subnets that don't exist yet, so this covers every subnet of it.
+NETWORK_SUBNETS_ROLE_ACTIONS='[
+  "Microsoft.Network/virtualNetworks/read",
+  "Microsoft.Network/virtualNetworks/join/action",
+  "Microsoft.Network/virtualNetworks/subnets/read",
+  "Microsoft.Network/virtualNetworks/subnets/join/action",
+  "Microsoft.Network/virtualNetworks/subnets/write",
+  "Microsoft.Network/virtualNetworks/subnets/delete"
+]'
+
+# network_creates_subnets: the settings ask for two subnets created in the
+# client's VNet (network.aks_subnet_cidr) rather than two of its own.
+network_creates_subnets() { [[ -n "$(cfg_get network.vnet_id)" && -n "$(cfg_get network.aks_subnet_cidr)" ]]; }
 
 # ── The env's resource group ─────────────────────────────────────────────────
 # Set (to env_name) only on a group self-deploy.sh creates; self-deploy-destroy.sh

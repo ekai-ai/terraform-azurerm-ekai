@@ -177,18 +177,36 @@ network = {
 }
 ```
 
+Or let the deploy create the two subnets in your VNet: give two free
+ranges of it instead of the subnet IDs.
+
+```hcl
+network = {
+  vnet_id              = "/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Network/virtualNetworks/<vnet>"
+  aks_subnet_cidr      = "10.50.32.0/22"
+  postgres_subnet_cidr = "10.50.36.0/24"
+}
+```
+
+They're named `<cluster_name>-nodes` and `<cluster_name>-postgres` (the
+second delegated to PostgreSQL), and `self-deploy-destroy.sh` deletes them
+again; the rest of the VNet is left alone. The installer offers both and
+suggests free ranges.
+
 What the VNet needs:
 
 - **Where:** the same subscription and region as the deploy. It can be in
   another resource group.
-- **AKS subnet:** no delegation, and a free address for every node and —
+- **AKS subnet** (existing or created): no delegation, and a free address for every node and —
   with classic Azure CNI, the default — every pod: 31 per node, counted at
   the node pools' maximum plus upgrade surge. The default node counts come
   to 14 nodes and 434 addresses, so a `/23`. Short on addresses? With
   `plugin_mode = "overlay"` pods get addresses from `pod_cidr`, outside the
   VNet, and the subnet only needs one per node.
 - **PostgreSQL subnet:** delegated to `Microsoft.DBforPostgreSQL/flexibleServers`,
-  at least a `/28`, and nothing else in it.
+  at least a `/28`, and nothing else in it. A created one is delegated for you.
+- **Ranges for created subnets:** inside the VNet's address space, and
+  overlapping none of its subnets.
 - **Address ranges:** the cluster's internal service range (`service_cidr`,
   default `10.1.0.0/16`, with `dns_service_ip` in it) and, with overlay,
   `pod_cidr` (default `10.244.0.0/16`) must not overlap the VNet, anything
@@ -218,12 +236,13 @@ What the VNet needs:
 
 AKS gets its own managed identity with Network Contributor on the AKS
 subnet. With the VNet in another resource group, `self-deploy.sh` also lets
-the deployer read and join it, and nothing more; with your own DNS zone,
+the deployer read and join it, and nothing more (with created subnets, also
+create and delete subnets in it); with your own DNS zone,
 it gets Private DNS Zone Contributor on that zone — see
 [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md).
 `preflight.sh` checks all of the above that Azure can show it (not networks
 behind a VPN), and `self-deploy-destroy.sh` leaves your VNet and DNS zone
-in place.
+in place (deleting only subnets it created).
 
 The network settings are for a new install: changing them on an existing
 one means a new cluster, which `self-deploy.sh` refuses to do.

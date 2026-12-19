@@ -169,7 +169,23 @@ Role Based Access Control Administrator   # scope: the AKS subnet
   condition: may only assign or remove Network Contributor
 ```
 
-Nothing that changes or deletes anything in your VNet. The custom role can
+Nothing that changes or deletes anything in your VNet.
+
+With `network.aks_subnet_cidr`/`postgres_subnet_cidr` Terraform creates the
+two subnets in your VNet, and deletes them on destroy, so the custom role
+also has:
+
+```
+  Microsoft.Network/virtualNetworks/subnets/write
+  Microsoft.Network/virtualNetworks/subnets/delete
+```
+
+and Role Based Access Control Administrator (same condition) is on the VNet:
+the AKS subnet doesn't exist yet when it's granted. Azure can't limit either
+to the subnets Ekai creates, so they cover every subnet of that VNet; with
+two subnets of your own instead, neither is needed.
+
+The custom role can
 only be assigned within the VNet's resource group, and creating it needs
 Owner or User Access Administrator on that resource group (on the VNet alone
 isn't enough); the subscription-scope Owner from section 1 covers it. If
@@ -208,8 +224,8 @@ stays.
 | Ekai deployer + conditional Role Based Access Control Administrator (deployer SP, one resource group, instead of Owner) | both Terraform applies (`shared_resource_group = true` only) | the same, limited to the resource types Ekai creates and the roles Terraform assigns |
 | `Storage Blob Data Contributor` (deployer SP, state storage account) | both Terraform applies, `self-deploy-destroy.sh` | reading and writing the Terraform state with Azure AD (`use_azuread_auth` in the backend files) |
 | Role Based Access Control Administrator, conditional (deployer SP, one certificate, optional) | root Terraform apply/destroy (`tls.source = "key_vault"` only) | creating and removing ESO's Key Vault Secrets User assignment on that certificate |
-| Ekai network join (deployer SP, your VNet, optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | reading the VNet and its subnets, placing the AKS nodes and the PostgreSQL server in them, linking the database's private DNS zone |
-| Role Based Access Control Administrator, conditional (deployer SP, the AKS subnet, optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | creating and removing AKS's Network Contributor on that subnet |
+| Ekai network join (deployer SP, your VNet, optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | reading the VNet and its subnets, placing the AKS nodes and the PostgreSQL server in them, linking the database's private DNS zone; with created subnets, creating and deleting them |
+| Role Based Access Control Administrator, conditional (deployer SP, the AKS subnet — or the VNet, with created subnets — optional) | root Terraform apply/destroy (`network.vnet_id` in another resource group only) | creating and removing AKS's Network Contributor on that subnet |
 | `Owner`/`User Access Administrator` (bootstrapping identity, your private DNS zone) | `self-deploy.sh` Step 3, `self-deploy-destroy.sh` (`network.postgres_private_dns_zone_id` outside this env's resource group only) | granting, and later removing, the deployer SP's Private DNS Zone Contributor on that zone |
 | Private DNS Zone Contributor (deployer SP, your private DNS zone, optional) | root Terraform apply/destroy (`network.postgres_private_dns_zone_id` outside this env's resource group only) | putting the PostgreSQL server's address in that zone |
 | Key Vault purge role (deployer SP, subscription, optional) | `terraform destroy` via the `azurerm` provider's `purge_soft_delete_on_destroy` feature flag | purges the soft-deleted vault immediately on destroy instead of leaving it in Azure's normal 7-day soft-delete window |

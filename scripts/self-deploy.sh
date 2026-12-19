@@ -335,20 +335,31 @@ fi
 
 # network.vnet_id in another resource group: the SP gets a custom role with
 # only reads and joins on the VNet, and RBAC Administrator on the AKS subnet
-# conditioned to Network Contributor (which Terraform gives AKS).
+# conditioned to Network Contributor (which Terraform gives AKS). When
+# Terraform creates the two subnets, the role can also create and delete
+# subnets, and RBAC Administrator is on the VNet: the subnet doesn't exist yet.
 VNET_ID=$(cfg_get network.vnet_id)
 if [[ -n "${VNET_ID}" ]]; then
   VNET_RG=$(cut -d/ -f5 <<<"${VNET_ID}")
   if [[ "$(azure_name_key "${VNET_RG}")" == "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
     echo "==> network.vnet_id is in ${RESOURCE_GROUP_NAME} -- ${SP_NAME}'s role there covers it."
   else
-    AKS_SUBNET_ID=$(cfg_get network.aks_subnet_id)
     NETWORK_ROLE_NAME=$(network_join_role_name "${ENV_NAME}")
     NETWORK_ROLE_FILE="${OUT_DIR}/${ENV}-network-join-role.json"
     SUBNET_RBAC_CONDITION=$(rbac_admin_condition "${NETWORK_CONTRIBUTOR_ROLE_ID}")
-    custom_role_json "${NETWORK_ROLE_NAME}" "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}" \
-      "Read and join one VNet: lets the ekai deployer put AKS and PostgreSQL in its subnets and link a private DNS zone to it. Nothing that changes or deletes anything." \
-      "${NETWORK_JOIN_ROLE_ACTIONS}" >"${NETWORK_ROLE_FILE}"
+    if network_creates_subnets; then
+      AKS_SUBNET_ID="${VNET_ID}"
+      AKS_SUBNET_WHAT="create and delete subnets in ${VNET_ID##*/} and grant AKS Network Contributor on its own"
+      custom_role_json "${NETWORK_ROLE_NAME}" "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}" \
+        "Read and join one VNet and create and delete its subnets: lets the ekai deployer add subnets for AKS and PostgreSQL, put them in, and link a private DNS zone to it." \
+        "${NETWORK_SUBNETS_ROLE_ACTIONS}" >"${NETWORK_ROLE_FILE}"
+    else
+      AKS_SUBNET_ID=$(cfg_get network.aks_subnet_id)
+      AKS_SUBNET_WHAT="grant AKS Network Contributor on ${AKS_SUBNET_ID##*/}"
+      custom_role_json "${NETWORK_ROLE_NAME}" "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}" \
+        "Read and join one VNet: lets the ekai deployer put AKS and PostgreSQL in its subnets and link a private DNS zone to it. Nothing that changes or deletes anything." \
+        "${NETWORK_JOIN_ROLE_ACTIONS}" >"${NETWORK_ROLE_FILE}"
+    fi
 
     echo "==> network.vnet_id -- letting ${SP_NAME} use your VNet ${VNET_ID##*/}..."
     ROLE_ERR=""
@@ -356,7 +367,7 @@ if [[ -n "${VNET_ID}" ]]; then
       && assign_role "${SP_OBJECT_ID}" "${NETWORK_ROLE_NAME}" "${VNET_ID}" \
       && assign_role "${SP_OBJECT_ID}" "Role Based Access Control Administrator" "${AKS_SUBNET_ID}" "${SUBNET_RBAC_CONDITION}"; then
       rm -f "${NETWORK_ROLE_FILE}"
-      echo "✓ ${SP_NAME} can read and join ${VNET_ID##*/} and grant AKS Network Contributor on ${AKS_SUBNET_ID##*/}, nothing else there."
+      echo "✓ ${SP_NAME} can read and join ${VNET_ID##*/} and ${AKS_SUBNET_WHAT}, nothing else there."
       echo
     else
       echo "ERROR: couldn't give ${SP_NAME} access to ${VNET_ID##*/}${ROLE_ERR:+ ($(head -1 <<<"${ROLE_ERR}"))}."

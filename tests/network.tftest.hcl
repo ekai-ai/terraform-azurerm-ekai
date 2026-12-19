@@ -77,6 +77,103 @@ run "client_vnet" {
   }
 }
 
+# Subnets created in the client's VNet from two ranges.
+
+run "client_vnet_new_subnets" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id              = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_cidr      = "10.20.32.0/22"
+      postgres_subnet_cidr = "10.20.36.0/24"
+    }
+  }
+}
+
+run "new_subnets_need_both_ranges" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id         = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_cidr = "10.20.32.0/22"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "new_subnets_or_existing_not_both" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id              = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_id        = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet/subnets/aks"
+      postgres_subnet_cidr = "10.20.36.0/24"
+      aks_subnet_cidr      = "10.20.32.0/22"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "new_subnets_need_the_vnet" {
+  command = plan
+
+  variables {
+    network = {
+      aks_subnet_cidr      = "10.20.32.0/22"
+      postgres_subnet_cidr = "10.20.36.0/24"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "new_subnets_must_not_overlap" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id              = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_cidr      = "10.20.32.0/22"
+      postgres_subnet_cidr = "10.20.33.0/24"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "new_subnets_network_address" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id              = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_cidr      = "10.20.33.0/22"
+      postgres_subnet_cidr = "10.20.36.0/24"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
+run "new_postgres_subnet_at_least_28" {
+  command = plan
+
+  variables {
+    network = {
+      vnet_id              = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_cidr      = "10.20.32.0/22"
+      postgres_subnet_cidr = "10.20.36.0/29"
+    }
+  }
+
+  expect_failures = [var.network]
+}
+
 run "client_vnet_in_another_subscription" {
   command = plan
 
@@ -407,6 +504,107 @@ run "vnet_client_vnet_creates_nothing" {
     ])
     error_message = "The outputs should be the client's VNet and subnets."
   }
+}
+
+run "vnet_client_vnet_new_subnets" {
+  command = plan
+
+  module {
+    source = "./modules/vnet"
+  }
+
+  variables {
+    region              = "northeurope"
+    resource_group_name = "ekai-saas-acme"
+    cluster_name        = "ekai-saas-aks-acme"
+    vnet_cidr           = "10.0.0.0/16"
+    pub_sub_1_a_cidr    = "10.0.0.0/22"
+    pri_sub_1_cidr      = "10.0.4.0/22"
+    pri_sub_2_cidr      = "10.0.8.0/22"
+    pri_sub_3_cidr      = "10.0.16.0/22"
+    existing = {
+      vnet_id              = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_cidr      = "10.20.32.0/22"
+      postgres_subnet_cidr = "10.30.0.0/28"
+    }
+  }
+
+  override_data {
+    target = data.azurerm_virtual_network.existing[0]
+    values = {
+      id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      name                = "corp-vnet"
+      resource_group_name = "corp-network"
+      location            = "North Europe"
+      address_space       = ["10.20.0.0/16", "10.30.0.0/24"]
+      dns_servers         = []
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      length(azurerm_virtual_network.vnet) == 0,
+      length(azurerm_subnet.private_subnet_1) == 0,
+      length(data.azurerm_subnet.aks) == 0,
+      length(data.azurerm_subnet.postgres) == 0,
+    ])
+    error_message = "With ranges for the client's VNet the module should create no VNet and look up no subnets."
+  }
+
+  assert {
+    condition = alltrue([
+      azurerm_subnet.client_aks[0].name == "ekai-saas-aks-acme-nodes",
+      azurerm_subnet.client_aks[0].virtual_network_name == "corp-vnet",
+      azurerm_subnet.client_aks[0].resource_group_name == "corp-network",
+      azurerm_subnet.client_postgres[0].name == "ekai-saas-aks-acme-postgres",
+      azurerm_subnet.client_postgres[0].resource_group_name == "corp-network",
+      azurerm_subnet.client_postgres[0].delegation[0].service_delegation[0].name == "Microsoft.DBforPostgreSQL/flexibleServers",
+    ])
+    error_message = "The two subnets should be created in the client's VNet and resource group, PostgreSQL's delegated."
+  }
+
+  assert {
+    condition     = output.vnet_id == var.existing.vnet_id && toset(output.aks_subnet_prefixes) == toset(["10.20.32.0/22"])
+    error_message = "The outputs should be the client's VNet and the created AKS subnet's range."
+  }
+}
+
+run "vnet_new_subnet_outside_the_vnet" {
+  command = plan
+
+  module {
+    source = "./modules/vnet"
+  }
+
+  variables {
+    region              = "northeurope"
+    resource_group_name = "ekai-saas-acme"
+    cluster_name        = "ekai-saas-aks-acme"
+    vnet_cidr           = "10.0.0.0/16"
+    pub_sub_1_a_cidr    = "10.0.0.0/22"
+    pri_sub_1_cidr      = "10.0.4.0/22"
+    pri_sub_2_cidr      = "10.0.8.0/22"
+    pri_sub_3_cidr      = "10.0.16.0/22"
+    existing = {
+      vnet_id              = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      aks_subnet_cidr      = "10.21.0.0/22"
+      postgres_subnet_cidr = "10.20.36.0/24"
+    }
+  }
+
+  override_data {
+    target = data.azurerm_virtual_network.existing[0]
+    values = {
+      id                  = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/corp-network/providers/Microsoft.Network/virtualNetworks/corp-vnet"
+      name                = "corp-vnet"
+      resource_group_name = "corp-network"
+      location            = "North Europe"
+      address_space       = ["10.20.0.0/16", "10.30.0.0/24"]
+      dns_servers         = []
+    }
+  }
+
+  expect_failures = [azurerm_subnet.client_aks]
 }
 
 run "vnet_client_vnet_in_another_region" {

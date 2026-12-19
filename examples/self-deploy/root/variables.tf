@@ -226,15 +226,23 @@ variable "network" {
   description = <<-EOT
     The network AKS and PostgreSQL go in. Every field is optional; the
     defaults are what every install so far has.
-      vnet_id, aks_subnet_id, postgres_subnet_id -- your own VNet and two of
-        its subnets, instead of a VNet created from the CIDRs above. All three
-        or none. The VNet has to be in subscription_id and `region` (it can be
-        in another resource group); postgres_subnet_id has to be delegated to
+      vnet_id -- your own VNet, instead of a VNet created from the CIDRs
+        above. It has to be in subscription_id and `region` (it can be in
+        another resource group). AKS and PostgreSQL go in two of its subnets,
+        either ones you already have or two created here:
+      aks_subnet_id, postgres_subnet_id -- two existing subnets of vnet_id.
+        postgres_subnet_id has to be delegated to
         Microsoft.DBforPostgreSQL/flexibleServers and hold nothing else; and
         aks_subnet_id needs an address for every node and, with classic Azure
         CNI, every pod (31 per node, at the node pools' maximum plus upgrade
-        surge -- a /23 for the default counts). AKS then gets its own managed
-        identity with Network Contributor on aks_subnet_id.
+        surge -- a /23 for the default counts).
+      aks_subnet_cidr, postgres_subnet_cidr -- instead of the two IDs: free
+        ranges of vnet_id for two subnets created here (<cluster_name>-nodes
+        and <cluster_name>-postgres, the second delegated to PostgreSQL), and
+        deleted again on destroy. Same sizes as above; PostgreSQL's at most a
+        /28.
+        Either way AKS gets its own managed identity with Network Contributor
+        on its subnet.
       postgres_private_dns_zone_id -- with vnet_id: an existing private DNS
         zone (e.g. a central one in a hub) for the PostgreSQL server's
         address, instead of one created in the env's resource group. Its name
@@ -256,6 +264,8 @@ variable "network" {
     vnet_id                      = optional(string)
     aks_subnet_id                = optional(string)
     postgres_subnet_id           = optional(string)
+    aks_subnet_cidr              = optional(string)
+    postgres_subnet_cidr         = optional(string)
     postgres_private_dns_zone_id = optional(string)
     plugin_mode                  = optional(string, "")
     pod_cidr                     = optional(string, "10.244.0.0/16")
@@ -276,13 +286,34 @@ variable "network" {
   }
 
   validation {
-    condition = (var.network.vnet_id == null
-      ? var.network.aks_subnet_id == null && var.network.postgres_subnet_id == null
-      : alltrue([for s in [var.network.aks_subnet_id, var.network.postgres_subnet_id] :
+    condition = var.network.vnet_id != null || alltrue([
+      for v in [var.network.aks_subnet_id, var.network.postgres_subnet_id, var.network.aks_subnet_cidr, var.network.postgres_subnet_cidr] : v == null
+    ])
+    error_message = "network.aks_subnet_id, postgres_subnet_id, aks_subnet_cidr and postgres_subnet_cidr only go with network.vnet_id. Without your own VNet, leave them unset."
+  }
+
+  validation {
+    condition = var.network.vnet_id == null || (
+      var.network.aks_subnet_cidr == null && var.network.postgres_subnet_cidr == null
+      ? alltrue([for s in [var.network.aks_subnet_id, var.network.postgres_subnet_id] :
         try(startswith(lower(s), "${lower(var.network.vnet_id)}/subnets/") && length(split("/", s)) == 11, false)
       ]) && try(lower(var.network.aks_subnet_id) != lower(var.network.postgres_subnet_id), false)
+      : var.network.aks_subnet_id == null && var.network.postgres_subnet_id == null
+      && var.network.aks_subnet_cidr != null && var.network.postgres_subnet_cidr != null
     )
-    error_message = "With network.vnet_id, set network.aks_subnet_id and network.postgres_subnet_id to two different subnets of that VNet (<vnet_id>/subnets/<name>). Without it, leave both unset."
+    error_message = "With network.vnet_id, set either network.aks_subnet_id and network.postgres_subnet_id (two different existing subnets of that VNet, <vnet_id>/subnets/<name>), or network.aks_subnet_cidr and network.postgres_subnet_cidr (two free ranges of it, for subnets created here) -- not a mix."
+  }
+
+  validation {
+    condition = var.network.aks_subnet_cidr == null || try(
+      cidrhost(var.network.aks_subnet_cidr, 0) == split("/", var.network.aks_subnet_cidr)[0]
+      && cidrhost(var.network.postgres_subnet_cidr, 0) == split("/", var.network.postgres_subnet_cidr)[0]
+      && tonumber(split("/", var.network.postgres_subnet_cidr)[1]) <= 28
+      && cidrhost("${split("/", var.network.aks_subnet_cidr)[0]}/${min(tonumber(split("/", var.network.aks_subnet_cidr)[1]), tonumber(split("/", var.network.postgres_subnet_cidr)[1]))}", 0)
+      != cidrhost("${split("/", var.network.postgres_subnet_cidr)[0]}/${min(tonumber(split("/", var.network.aks_subnet_cidr)[1]), tonumber(split("/", var.network.postgres_subnet_cidr)[1]))}", 0),
+      false
+    )
+    error_message = "network.aks_subnet_cidr and network.postgres_subnet_cidr have to be IPv4 network addresses in CIDR form (e.g. 10.50.32.0/22, not 10.50.33.0/22) that don't overlap, and postgres_subnet_cidr a /28 or bigger."
   }
 
   validation {
@@ -320,10 +351,10 @@ variable "network" {
   }
 
   validation {
-    condition = var.network.plugin_mode != "overlay" || var.network.aks_subnet_id == null || try(alltrue([
-      for i in [4, 8, 10] : length(split("/", var.network.aks_subnet_id)[i]) <= 63
+    condition = var.network.plugin_mode != "overlay" || var.network.vnet_id == null || try(alltrue([
+      for i in [4, 8, 10] : length(split("/", coalesce(var.network.aks_subnet_id, "${var.network.vnet_id}/subnets/-"))[i]) <= 63
     ]), false)
-    error_message = "With plugin_mode = \"overlay\", the resource group, VNet and subnet names in network.aks_subnet_id have to be 63 characters or fewer: AKS uses them as Kubernetes labels."
+    error_message = "With plugin_mode = \"overlay\", the names of the AKS subnet's resource group, VNet and subnet (in network.aks_subnet_id, or network.vnet_id's) have to be 63 characters or fewer: AKS uses them as Kubernetes labels."
   }
 
   validation {

@@ -51,6 +51,8 @@ variable "network" {
     vnet_id                      = optional(string)
     aks_subnet_id                = optional(string)
     postgres_subnet_id           = optional(string)
+    aks_subnet_cidr              = optional(string)
+    postgres_subnet_cidr         = optional(string)
     postgres_private_dns_zone_id = optional(string)
     plugin_mode                  = optional(string, "")
     pod_cidr                     = optional(string, "10.244.0.0/16")

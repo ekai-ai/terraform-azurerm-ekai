@@ -33,9 +33,11 @@ module "vnet" {
   tags                = local.common_tags
 
   existing = var.network.vnet_id == null ? null : {
-    vnet_id            = var.network.vnet_id
-    aks_subnet_id      = var.network.aks_subnet_id
-    postgres_subnet_id = var.network.postgres_subnet_id
+    vnet_id              = var.network.vnet_id
+    aks_subnet_id        = var.network.aks_subnet_id
+    postgres_subnet_id   = var.network.postgres_subnet_id
+    aks_subnet_cidr      = var.network.aks_subnet_cidr
+    postgres_subnet_cidr = var.network.postgres_subnet_cidr
   }
 }
 

@@ -55,6 +55,13 @@ RESOURCE_GROUP_NAME=$(cfg_get resource_group_name)
 ENV_NAME=$(cfg_get env_name)
 TLS_SOURCE=$(cfg_get tls.source)
 
+if cfg_bool postgres.delete_lock; then
+  echo "ERROR: postgres.delete_lock is on for ${ENV}, so its database is locked against deletion."
+  echo "  To destroy it anyway: set postgres.delete_lock to false in env/${ENV}'s settings,"
+  echo "  run ./scripts/self-deploy.sh ${ENV} to remove the lock, then run this again."
+  exit 1
+fi
+
 echo "════════════════════════════════════════════════════════════════"
 echo " Ekai Azure self-deploy DESTROY — environment: ${ENV} (resource group: ${RESOURCE_GROUP_NAME})"
 echo "════════════════════════════════════════════════════════════════"

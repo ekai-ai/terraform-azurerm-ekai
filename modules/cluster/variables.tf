@@ -153,6 +153,19 @@ variable "geo_redundant_backup_enabled" {
   default     = true
 }
 
+variable "postgres" {
+  description = "PostgreSQL backup retention, maintenance window and delete lock (see the root module's postgres variable)."
+  type = object({
+    backup_retention_days = number
+    maintenance_window = object({
+      day_of_week  = number
+      start_hour   = number
+      start_minute = number
+    })
+    delete_lock = bool
+  })
+}
+
 # --- Key Vault ---
 variable "key_vault_name" {
   type        = string

@@ -138,6 +138,9 @@ module "postgresql_server" {
   # zones rather than auto-assigned.
   zones                        = var.zones
   geo_redundant_backup_enabled = var.geo_redundant_backup_enabled
+  backup_retention_days        = var.postgres.backup_retention_days
+  maintenance_window           = var.postgres.maintenance_window
+  delete_lock                  = var.postgres.delete_lock
   env_name                     = var.env_name
   backend_db_username          = local.backend_db_username
   backend_db_password          = local.backend_db_password

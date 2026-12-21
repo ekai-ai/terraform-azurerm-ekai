@@ -385,6 +385,7 @@ files identically.
 | `postgres_flexible_server_storage_mb` | `65536` | Allocated storage, MB |
 | `enable_ha` | `true` | Zone-redundant standby — roughly doubles cost; needs 2+ zones (rejected with a single zone) |
 | `geo_redundant_backup_enabled` | `true` | Cross-region backup copy — roughly doubles backup storage cost |
+| `postgres` | `{}` | `backup_retention_days` (7, Azure allows 7–35), `maintenance_window` (`{ day_of_week, start_hour, start_minute }` in UTC; default: Azure picks), `delete_lock` (false: a `CanNotDelete` lock on the server, which `self-deploy-destroy.sh` refuses to destroy past) |
 
 ### Platform submodule (ingress, cert-manager, ESO, Redis, Neo4j, ArgoCD)
 

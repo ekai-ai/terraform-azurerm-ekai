@@ -268,9 +268,17 @@ DEPLOYER_ROLE_NAME=$(deployer_role_name "${ENV_NAME}")
 
 if cfg_bool shared_resource_group; then
   DEPLOYER_ROLE_FILE="${OUT_DIR}/${ENV}-deployer-role.json"
+  ROLE_ACTIONS="${DEPLOYER_ROLE_ACTIONS}"
+  # Lock rights while the lock is wanted or still there: turning delete_lock
+  # off needs them to remove it.
+  if cfg_bool postgres.delete_lock \
+    || [[ "$(az lock list --resource-group "${RESOURCE_GROUP_NAME}" --subscription "${SUBSCRIPTION_ID}" \
+      --query "[?name=='$(postgres_lock_name "${ENV_NAME}")'] | length(@)" -o tsv 2>/dev/null)" != "0" ]]; then
+    ROLE_ACTIONS=$(jq -c --argjson more "${DEPLOYER_LOCK_ACTIONS}" '. + $more' <<<"${DEPLOYER_ROLE_ACTIONS}")
+  fi
   custom_role_json "${DEPLOYER_ROLE_NAME}" "${RG_ID}" \
     "Manage the resource types an Ekai install creates, in one resource group shared with other things." \
-    "${DEPLOYER_ROLE_ACTIONS}" >"${DEPLOYER_ROLE_FILE}"
+    "${ROLE_ACTIONS}" >"${DEPLOYER_ROLE_FILE}"
   ROLE_ERR=""
   if ! ROLE_ERR=$(ensure_custom_role "${DEPLOYER_ROLE_FILE}" 2>&1) \
     || ! assign_role "${SP_OBJECT_ID}" "${DEPLOYER_ROLE_NAME}" "${RG_ID}" \

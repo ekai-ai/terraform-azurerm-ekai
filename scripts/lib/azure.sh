@@ -265,6 +265,12 @@ DEPLOYER_ROLE_ACTIONS='[
   "Microsoft.Insights/dataCollectionRuleAssociations/*",
   "Microsoft.Insights/diagnosticSettings/*"
 ]'
+# Added to DEPLOYER_ROLE_ACTIONS only while the database has, or is to get,
+# its delete lock (postgres.delete_lock): it would also let the deployer
+# remove other locks in the shared group.
+DEPLOYER_LOCK_ACTIONS='["Microsoft.Authorization/locks/read", "Microsoft.Authorization/locks/write", "Microsoft.Authorization/locks/delete"]'
+postgres_lock_name() { echo "ekai-${1}-db-delete-lock"; }
+
 # Every role an azurerm_role_assignment in the self-service path assigns.
 DEPLOYER_ASSIGNABLE_ROLE_IDS=(
   "${KEY_VAULT_SECRETS_USER_ROLE_ID}"

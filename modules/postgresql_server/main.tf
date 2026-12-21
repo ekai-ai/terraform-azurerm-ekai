@@ -47,7 +47,7 @@ resource "azurerm_postgresql_flexible_server" "ekai-db" {
     }
   }
   storage_mb            = var.postgres_flexible_server_storage_mb
-  backup_retention_days = 7
+  backup_retention_days = var.backup_retention_days
   # Cross-region backup copies; roughly doubles backup storage cost.
   geo_redundant_backup_enabled = var.geo_redundant_backup_enabled
   auto_grow_enabled            = true
@@ -56,6 +56,16 @@ resource "azurerm_postgresql_flexible_server" "ekai-db" {
   version                      = var.postgresql_version
 
   public_network_access_enabled = false
+
+  # Without a block Azure picks the window itself.
+  dynamic "maintenance_window" {
+    for_each = var.maintenance_window == null ? [] : [var.maintenance_window]
+    content {
+      day_of_week  = maintenance_window.value.day_of_week
+      start_hour   = maintenance_window.value.start_hour
+      start_minute = maintenance_window.value.start_minute
+    }
+  }
 
   tags = var.tags
 
@@ -71,6 +81,19 @@ resource "azurerm_postgresql_flexible_server" "ekai-db" {
   # delegated-subnet server; Terraform has no implicit edge to it.
   depends_on = [azurerm_private_dns_zone_virtual_network_link.ekai]
 }
+# Stops the server being deleted by hand in Azure. A lock on the server covers
+# its databases too, so it's created after the database and removed before it
+# on destroy (self-deploy-destroy.sh refuses while delete_lock is on anyway).
+resource "azurerm_management_lock" "ekai-db" {
+  count      = var.delete_lock ? 1 : 0
+  name       = "ekai-${var.env_name}-db-delete-lock"
+  scope      = azurerm_postgresql_flexible_server.ekai-db.id
+  lock_level = "CanNotDelete"
+  notes      = "Ekai's database. Set postgres.delete_lock = false and re-run self-deploy.sh before deleting it."
+
+  depends_on = [azurerm_postgresql_flexible_server_database.ekai-database]
+}
+
 resource "azurerm_postgresql_flexible_server_database" "ekai-database" {
   name      = var.backend_db_name
   server_id = azurerm_postgresql_flexible_server.ekai-db.id

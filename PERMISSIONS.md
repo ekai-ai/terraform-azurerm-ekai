@@ -89,6 +89,9 @@ Ekai deployer (<env>)                     # custom role, scope: the resource gro
   Microsoft.Insights/dataCollectionRules/*
   Microsoft.Insights/dataCollectionRuleAssociations/*
   Microsoft.Insights/diagnosticSettings/*
+  Microsoft.Authorization/locks/read        # these three only with postgres.delete_lock,
+  Microsoft.Authorization/locks/write       # or while its lock is still there
+  Microsoft.Authorization/locks/delete
 Role Based Access Control Administrator   # scope: the resource group
   condition: may only assign or remove Key Vault Secrets User, Key Vault
   Secrets Officer, Network Contributor, DNS Zone Contributor and AcrPull
@@ -99,7 +102,8 @@ Each line is a resource type the Terraform applies create, managed whole —
 the way Azure's built-in roles are written. The five roles are every role
 Terraform assigns. What this can't do is tell Ekai's resources from yours:
 the deployer could also change or delete another Key Vault, database or
-VNet in the same group. `preflight.sh` lists any such resources before the
+VNet in the same group — and, with `postgres.delete_lock`, remove other
+locks in it. `preflight.sh` lists any such resources before the
 deploy. A resource group of its own avoids the question.
 `self-deploy-destroy.sh` removes both grants and the custom role. In a
 shared group it deletes only the Terraform state storage account, never the

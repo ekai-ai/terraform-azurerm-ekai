@@ -68,6 +68,28 @@ variable "geo_redundant_backup_enabled" {
   default     = true
 }
 
+variable "backup_retention_days" {
+  description = "Days of point-in-time restore, 7 to 35."
+  type        = number
+  default     = 7
+}
+
+variable "maintenance_window" {
+  description = "When Azure may patch the server, in UTC (day_of_week 0 = Sunday). null lets Azure pick."
+  type = object({
+    day_of_week  = number
+    start_hour   = number
+    start_minute = number
+  })
+  default = null
+}
+
+variable "delete_lock" {
+  description = "Put a CanNotDelete lock on the server."
+  type        = bool
+  default     = false
+}
+
 variable "backend_db_name" {
   description = "Database name for the backend service."
   type        = string

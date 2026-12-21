@@ -93,6 +93,7 @@ module "infra" {
   postgres_flexible_server_storage_mb = var.postgres_flexible_server_storage_mb
   enable_ha                           = var.enable_ha
   geo_redundant_backup_enabled        = var.geo_redundant_backup_enabled
+  postgres                            = var.postgres
   create_acr                          = var.create_acr
   existing_acr_name                   = var.existing_acr_name
   argocd_namespace                    = var.argocd_namespace

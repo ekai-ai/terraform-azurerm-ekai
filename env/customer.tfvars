@@ -111,6 +111,13 @@ postgres_flexible_server_storage_mb = 65536
 postgresql_version                  = "15"
 enable_ha                           = true # zone-redundant standby -- roughly doubles Postgres cost, set false for non-prod envs
 geo_redundant_backup_enabled        = true # cross-region backup copy -- also roughly doubles backup storage cost
+# Backups, patching window (UTC, 0 = Sunday) and a lock against deleting the
+# server by hand. Defaults: 7 days, Azure's window, no lock.
+# postgres = {
+#   backup_retention_days = 35
+#   maintenance_window    = { day_of_week = 0, start_hour = 2, start_minute = 0 }
+#   delete_lock           = true
+# }
 
 # ─── ACR ───────────────────────────────────────────────────────────────────────
 create_acr = true

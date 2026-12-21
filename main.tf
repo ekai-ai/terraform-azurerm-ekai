@@ -65,6 +65,7 @@ module "cluster" {
   postgres_flexible_server_storage_mb = var.postgres_flexible_server_storage_mb
   enable_ha                           = var.enable_ha
   geo_redundant_backup_enabled        = var.geo_redundant_backup_enabled
+  postgres                            = var.postgres
   key_vault_name                      = local.key_vault_name
   secrets_name                        = local.secrets_name
   rbac_principal_ids                  = var.rbac_principal_ids

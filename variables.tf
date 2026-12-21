@@ -472,6 +472,44 @@ variable "geo_redundant_backup_enabled" {
   default     = true
 }
 
+variable "postgres" {
+  description = <<-EOT
+    PostgreSQL backup, maintenance and protection settings. All optional:
+      backup_retention_days -- days of point-in-time restore, 7 to 35 (default 7).
+      maintenance_window    -- when Azure may patch the server, in UTC:
+                               { day_of_week = 0-6 (0 = Sunday), start_hour = 0-23,
+                               start_minute = 0-59 }. Default: Azure picks.
+      delete_lock           -- put a CanNotDelete lock on the server, so it can't
+                               be deleted by hand in Azure (default false).
+                               self-deploy-destroy.sh refuses while it's on.
+  EOT
+  type = object({
+    backup_retention_days = optional(number, 7)
+    maintenance_window = optional(object({
+      day_of_week  = number
+      start_hour   = number
+      start_minute = optional(number, 0)
+    }))
+    delete_lock = optional(bool, false)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = var.postgres.backup_retention_days >= 7 && var.postgres.backup_retention_days <= 35 && floor(var.postgres.backup_retention_days) == var.postgres.backup_retention_days
+    error_message = "postgres.backup_retention_days has to be a whole number of days from 7 to 35 (Azure's limits); got ${var.postgres.backup_retention_days}."
+  }
+
+  validation {
+    condition = var.postgres.maintenance_window == null || try(
+      contains(range(0, 7), var.postgres.maintenance_window.day_of_week)
+      && contains(range(0, 24), var.postgres.maintenance_window.start_hour)
+      && contains(range(0, 60), var.postgres.maintenance_window.start_minute),
+    false)
+    error_message = "postgres.maintenance_window needs day_of_week 0-6 (0 = Sunday), start_hour 0-23 and start_minute 0-59, in UTC."
+  }
+}
+
 variable "create_acr" {
   description = "When true, creates a new ACR and grants AcrPull to the AKS kubelet. When false, uses the existing registry specified by existing_acr_name — no new registry is created."
   type        = bool

@@ -89,6 +89,7 @@ deploy:
 | `acme_email` | Email for Let's Encrypt certificate notifications — cert-manager's ACME account registration fails without a real one. Not needed with your own certificate |
 | `tls` | Where the TLS certificate comes from — Let's Encrypt unless you set it, see below |
 | `network` | Your own VNet instead of a new one, and the cluster's internal address ranges — see below |
+| `postgres` | Database backup retention (7–35 days), maintenance window, and a lock against deleting it by hand — see [ARCHITECTURE.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/ARCHITECTURE.md) |
 
 ### TLS certificate
 
@@ -351,6 +352,9 @@ destructive stage. Safe to re-run if it fails partway (it retries once
 automatically on the first failure). Your own VNet, Key Vault and a
 resource group you shared stay; see [Resource group](#resource-group) for
 when the group itself is deleted.
+
+With `postgres.delete_lock = true` it refuses to start: set it to `false`,
+run `self-deploy.sh` to remove the lock, then destroy.
 
 **Lost `env/`?** `init-state-backend.sh` (run by `self-deploy.sh`) copies
 the settings file, and a `tls.source = "file"` certificate, into the state

@@ -420,7 +420,7 @@ in the error) from whichever directory the error came from.
 
 ## Releases
 
-Pushing a `v*` tag publishes a GitHub Release with generated notes
+Pushing a version tag (`vX.Y.Z`) publishes a GitHub Release with generated notes
 (`.github/workflows/release.yml`); the Terraform Registry picks up the same
 tag as a new module version. Tag a commit on `main`:
 
@@ -430,7 +430,8 @@ git tag v0.2.0 && git push origin v0.2.0
 
 [ekai-deployer](https://github.com/ekai-ai/ekai-deployer)'s `install.sh`
 downloads the latest release, not `main` (`--version <tag>` picks another).
-A tag with a hyphen (`v0.3.0-rc.1`) becomes a prerelease, which it skips.
+A prerelease tag (`v0.3.0-rc.1`) becomes a GitHub prerelease, which it skips;
+other tags that aren't `vX.Y.Z` don't make a release.
 
 ## Using this as a Terraform Registry module
 

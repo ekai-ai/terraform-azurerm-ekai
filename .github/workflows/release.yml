@@ -2,7 +2,10 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # Only version tags (v1.2.3, v1.2.3-rc.1); any other tag is ignored.
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
 
 permissions:
   contents: write
@@ -12,11 +15,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # gh is preinstalled on GitHub's runners, and works from the API alone:
-      # no checkout needed. A tag with a hyphen (v0.3.0-rc.1) is a prerelease,
-      # which GitHub's "latest release" -- what install.sh downloads -- skips.
+      # no checkout needed. A semver prerelease tag (v0.3.0-rc.1) becomes a
+      # prerelease, which GitHub's "latest release" -- what install.sh
+      # downloads -- skips. The trigger filter is a glob, so the tag is
+      # checked against the full semver pattern here before anything is made.
       - run: |
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
+          if [[ ! "$GITHUB_REF_NAME" =~ $re ]]; then
+            echo "::error::$GITHUB_REF_NAME is not a version tag (v1.2.3 or v1.2.3-rc.1)"
+            exit 1
+          fi
           args=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes)
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
+          if [[ -n "${BASH_REMATCH[4]}" ]]; then args+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" "${args[@]}"
         env:
           GH_TOKEN: ${{ github.token }}

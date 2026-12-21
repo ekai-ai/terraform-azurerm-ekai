@@ -664,6 +664,15 @@ check_network() {
     check_warn "${vnet_name} uses its own DNS servers (${dns}). The cluster can only find the PostgreSQL server if they forward *.postgres.database.azure.com to Azure DNS (168.63.129.16)."
   fi
 
+  if network_creates_subnets; then
+    check_new_subnets "${vnet_json}"
+    if [[ "$(azure_name_key "${vnet_rg}")" != "$(azure_name_key "${rg}")" ]]; then
+      echo "  self-deploy.sh lets the deployer read and join ${vnet_name}, create and delete subnets in it, and give AKS Network Contributor on its own -- your account needs Owner or User Access Administrator on ${vnet_name}."
+    fi
+    rm -rf "${tmp:?}"
+    return 0
+  fi
+
   aks_json=$(jq --arg id "${aks_subnet_id}" '.subnets[]? | select((.id | ascii_downcase) == ($id | ascii_downcase))' <<<"${vnet_json}")
   pg_json=$(jq --arg id "${pg_subnet_id}" '.subnets[]? | select((.id | ascii_downcase) == ($id | ascii_downcase))' <<<"${vnet_json}")
 
@@ -746,6 +755,68 @@ check_network() {
     echo "  self-deploy.sh lets the deployer read and join ${vnet_name}, and give AKS Network Contributor on ${aks_subnet_id##*/} -- your account needs Owner or User Access Administrator on ${vnet_name}."
   fi
   rm -rf "${tmp:?}"
+}
+
+# network.aks_subnet_cidr/postgres_subnet_cidr: the two ranges Terraform
+# creates subnets from have to be free ranges of the VNet. On a re-run the
+# subnets already exist under the names modules/vnet gives them.
+check_new_subnets() {
+  local vnet_json="$1" vnet_name cluster key setting cidr name existing other space inside len sys app max_nodes needed usable sub_name sub_prefixes p
+  vnet_name=$(jq -r '.name' <<<"${vnet_json}")
+  cluster=$(cfg_get cluster_name)
+  for key in aks postgres; do
+    setting="network.${key}_subnet_cidr"
+    cidr=$(cfg_get "${setting}")
+    name="${cluster}-$([[ "${key}" == aks ]] && echo nodes || echo postgres)"
+    existing=$(jq -r --arg n "${name}" '.subnets[]? | select(.name == $n) | (.addressPrefix // .addressPrefixes[0] // "")' <<<"${vnet_json}")
+    if [[ -n "${existing}" ]]; then
+      if [[ "${existing}" == "${cidr}" ]]; then
+        check_ok "subnet ${name} (${cidr}) already exists in ${vnet_name} (a re-run)"
+      else
+        check_fail "${vnet_name} already has a subnet ${name} with ${existing}, but ${setting} is ${cidr}. Set ${setting} back to ${existing}: a subnet in use can't change its range."
+      fi
+      continue
+    fi
+    inside=0
+    for space in $(jq -r '.addressSpace.addressPrefixes[]' <<<"${vnet_json}"); do
+      if cidr_overlap "${cidr}" "${space}" && [[ ${cidr#*/} -ge ${space#*/} ]]; then
+        inside=1
+      fi
+    done
+    if [[ ${inside} -eq 0 ]]; then
+      check_fail "${setting} ${cidr} isn't inside ${vnet_name}'s address space ($(jq -r '.addressSpace.addressPrefixes | join(", ")' <<<"${vnet_json}")). Pick a free range in it."
+      continue
+    fi
+    other=$(jq -r '.subnets[]? | "\(.name) \(.addressPrefix // (.addressPrefixes // [] | join(" ")))"' <<<"${vnet_json}" | while read -r sub_name sub_prefixes; do
+      for p in ${sub_prefixes}; do
+        if cidr_overlap "${cidr}" "${p}"; then
+          echo "${sub_name} (${p})"
+        fi
+      done
+    done | paste -sd, - | sed 's/,/, /g')
+    if [[ -n "${other}" ]]; then
+      check_fail "${setting} ${cidr} overlaps ${vnet_name}'s subnet ${other}. Pick a range no subnet uses."
+      continue
+    fi
+    check_ok "${setting} ${cidr} is free in ${vnet_name}; subnet ${name} will be created there"
+  done
+
+  # Same count as modules/aks, on the range instead of the free addresses.
+  cidr=$(cfg_get network.aks_subnet_cidr)
+  len=${cidr#*/}
+  sys=$(cfg_get system_node_pool_max_count)
+  app=$(cfg_get app_node_pool_max_count)
+  max_nodes=$((sys + (sys * 6 + 9) / 10 + app + (app + 1) / 2))
+  needed=${max_nodes}
+  [[ "$(cfg_get network.plugin_mode)" == "overlay" ]] || needed=$((max_nodes * 31))
+  usable=$(((1 << (32 - len)) - 5))
+  if [[ ${usable} -lt ${needed} ]]; then
+    if [[ "$(cfg_get network.plugin_mode)" == "overlay" ]]; then
+      check_fail "network.aks_subnet_cidr ${cidr} has ${usable} usable addresses, but up to ${max_nodes} nodes (the autoscalers' maximum plus upgrade surge) need one each. Use a bigger range or lower the node pool maximums."
+    else
+      check_fail "network.aks_subnet_cidr ${cidr} has ${usable} usable addresses, but up to ${max_nodes} nodes (the autoscalers' maximum plus upgrade surge) need ${needed} -- 31 each with classic Azure CNI. Use a bigger range, lower the node pool maximums, or set network.plugin_mode = \"overlay\" (one address per node)."
+    fi
+  fi
 }
 
 # Azure writes the server's record into the client's zone but doesn't link it

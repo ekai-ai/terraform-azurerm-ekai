@@ -61,7 +61,12 @@ echo "════════════════════════�
 echo
 if [[ -n "$(cfg_get network.vnet_id)" ]]; then
   echo "This will permanently destroy the AKS cluster, PostgreSQL server, Key Vault,"
-  echo "ArgoCD, and DNS zone for '${ENV}' (your own VNet stays). This cannot be undone."
+  if network_creates_subnets; then
+    echo "ArgoCD, DNS zone and the two subnets created for '${ENV}' (the rest of your"
+    echo "VNet stays). This cannot be undone."
+  else
+    echo "ArgoCD, and DNS zone for '${ENV}' (your own VNet stays). This cannot be undone."
+  fi
 else
   echo "This will permanently destroy the VNet, AKS cluster, PostgreSQL server,"
   echo "Key Vault, ArgoCD, and DNS zone for '${ENV}'. This cannot be undone."
@@ -169,7 +174,10 @@ fi
 VNET_ID=$(cfg_get network.vnet_id)
 VNET_RG=$(cut -d/ -f5 <<<"${VNET_ID}")
 if [[ -n "${VNET_ID}" && -n "${SP_OBJECT_ID}" && "$(azure_name_key "${VNET_RG}")" != "$(azure_name_key "${RESOURCE_GROUP_NAME}")" ]]; then
+  # Where self-deploy.sh put RBAC Administrator: the VNet when Terraform
+  # created the subnets.
   AKS_SUBNET_ID=$(cfg_get network.aks_subnet_id)
+  network_creates_subnets && AKS_SUBNET_ID="${VNET_ID}"
   NETWORK_ROLE_NAME=$(network_join_role_name "${ENV_NAME}")
   NETWORK_ROLE_SCOPE="/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${VNET_RG}"
   echo

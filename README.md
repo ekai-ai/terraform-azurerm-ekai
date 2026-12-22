@@ -382,19 +382,21 @@ smaller or trial subscriptions). `preflight.sh` catches this before
 anything is created and names the zones that work; set `zones` to those in
 that env's tfvars (`self-deploy.sh` offers to on a new install), and
 `enable_ha = false` if only one is left — PostgreSQL's zone-redundant HA
-puts its standby in the second zone. `az vm list-skus --location <region>
---size <vm_size> --all` shows the same: the region's zones are under
+puts its standby in the second of `zones`. `az vm list-skus --location
+<region> --size <vm_size> --all` shows the same: the region's zones are under
 `locationInfo`, and the ones your subscription can't use under
 `restrictions` (`type` `Zone`).
 
 **`InsufficientVCPUQuota` / cluster-autoscaler stuck in `Backoff` with
-`exceeding approved Total Regional Cores quota`** — a subscription-wide
-vCPU cap, not specific to any one region (the same limit applies across all
-regions on a given subscription — switching region does not help). Request
-a quota increase for "Total Regional vCPUs" in the Azure Portal (often
-auto-approved within minutes on a pay-as-you-go subscription), or lower
-`app_vm_size`/`vm_size` and raise `app_node_pool_max_count` in that env's
-tfvars so more, smaller nodes fit in the existing budget.
+`exceeding approved Total Regional Cores quota`** — the subscription's vCPU
+cap in that region ("Total Regional vCPUs"), or the cap for one VM family.
+Each region has its own: one subscription can have 80 in one region and 10
+in another. `preflight.sh` checks both against the node pools before
+anything is created. Request a quota increase in the Azure Portal (often
+auto-approved within minutes on a pay-as-you-go subscription), pick a region
+with more quota for a new install, or lower `app_vm_size`/`vm_size` and
+raise `app_node_pool_max_count` in that env's tfvars so more, smaller nodes
+fit in the existing budget.
 
 **`context deadline exceeded` / `TLS handshake timeout` on the first
 Helm releases (`nginx_ingress`, `argocd`, ...) right after a fresh
@@ -402,9 +404,12 @@ AKS cluster comes up** — a brief, non-deterministic window where
 `azurerm_kubernetes_cluster` reports `Succeeded` but the API server can't
 yet reliably answer heavy calls (Helm's pre-install schema discovery is one).
 Already worked around in code (`time_sleep.wait_for_aks_api_propagation`,
-`modules/cluster/main.tf`) — if it still happens, the Helm release is often
-left in `failed` status, which blocks a retry's fresh install with "cannot
-re-use a name that is still in use." Clear it first:
+`modules/cluster/main.tf`), and `self-deploy.sh` tries an apply that failed
+on such a timeout twice more, a minute apart. Before each try it deletes any
+Helm install the timeout left unfinished (`pending-install`), which would
+otherwise fail the next one with "cannot re-use a name that is still in
+use." If that error still comes up (a release left `failed`, or Terraform
+run by hand), clear the release yourself:
 
 ```bash
 helm uninstall <name> -n <namespace>   # e.g. argocd -n argocd

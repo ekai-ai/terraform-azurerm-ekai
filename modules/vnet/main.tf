@@ -1,9 +1,13 @@
 # Creates the VNet from the CIDR variables, or with var.existing reads the
-# client's VNet and subnets. Subnet delegation is checked in
-# scripts/preflight.sh: the azurerm_subnet data source doesn't expose it.
+# client's VNet and either reads two of its subnets or creates two in it.
+# Subnet delegation is checked in scripts/preflight.sh: the azurerm_subnet
+# data source doesn't expose it.
 
 locals {
   create = var.existing == null
+  # The client's VNet, with subnets created here from the two ranges.
+  create_subnets = !local.create && try(var.existing.aks_subnet_cidr != null, false)
+  read_subnets   = !local.create && !local.create_subnets
 }
 
 resource "azurerm_virtual_network" "vnet" {
@@ -132,17 +136,72 @@ data "azurerm_virtual_network" "existing" {
 }
 
 data "azurerm_subnet" "aks" {
-  count                = local.create ? 0 : 1
+  count                = local.read_subnets ? 1 : 0
   name                 = element(split("/", var.existing.aks_subnet_id), 10)
   virtual_network_name = element(split("/", var.existing.aks_subnet_id), 8)
   resource_group_name  = element(split("/", var.existing.aks_subnet_id), 4)
 }
 
 data "azurerm_subnet" "postgres" {
-  count                = local.create ? 0 : 1
+  count                = local.read_subnets ? 1 : 0
   name                 = element(split("/", var.existing.postgres_subnet_id), 10)
   virtual_network_name = element(split("/", var.existing.postgres_subnet_id), 8)
   resource_group_name  = element(split("/", var.existing.postgres_subnet_id), 4)
+}
+
+# Two subnets created in the client's VNet. Only these are destroyed with the
+# env; the VNet and its other subnets are the client's.
+locals {
+  client_vnet_ranges = local.create ? [] : data.azurerm_virtual_network.existing[0].address_space
+  # Whether a range lies inside one of the client VNet's address ranges.
+  in_client_vnet = {
+    for k, cidr in(local.create_subnets ? { aks = var.existing.aks_subnet_cidr, postgres = var.existing.postgres_subnet_cidr } : {}) :
+    k => anytrue([for space in local.client_vnet_ranges : try(
+      tonumber(split("/", cidr)[1]) >= tonumber(split("/", space)[1])
+      && cidrhost("${split("/", cidr)[0]}/${split("/", space)[1]}", 0) == cidrhost(space, 0),
+      false
+    )])
+  }
+}
+
+resource "azurerm_subnet" "client_aks" {
+  count                = local.create_subnets ? 1 : 0
+  name                 = "${var.cluster_name}-nodes"
+  resource_group_name  = data.azurerm_virtual_network.existing[0].resource_group_name
+  virtual_network_name = data.azurerm_virtual_network.existing[0].name
+  address_prefixes     = [var.existing.aks_subnet_cidr]
+
+  lifecycle {
+    precondition {
+      condition     = local.in_client_vnet["aks"]
+      error_message = "network.aks_subnet_cidr ${var.existing.aks_subnet_cidr} isn't inside ${data.azurerm_virtual_network.existing[0].name}'s address space (${join(", ", local.client_vnet_ranges)}). Pick a free range in it."
+    }
+  }
+}
+
+resource "azurerm_subnet" "client_postgres" {
+  count                = local.create_subnets ? 1 : 0
+  name                 = "${var.cluster_name}-postgres"
+  resource_group_name  = data.azurerm_virtual_network.existing[0].resource_group_name
+  virtual_network_name = data.azurerm_virtual_network.existing[0].name
+  address_prefixes     = [var.existing.postgres_subnet_cidr]
+
+  delegation {
+    name = "fs"
+    service_delegation {
+      name = "Microsoft.DBforPostgreSQL/flexibleServers"
+      actions = [
+        "Microsoft.Network/virtualNetworks/subnets/join/action",
+      ]
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.in_client_vnet["postgres"]
+      error_message = "network.postgres_subnet_cidr ${var.existing.postgres_subnet_cidr} isn't inside ${data.azurerm_virtual_network.existing[0].name}'s address space (${join(", ", local.client_vnet_ranges)}). Pick a free range in it."
+    }
+  }
 }
 
 # PostgreSQL's private DNS zone is linked to the VNet. With the VNet's own DNS
@@ -151,7 +210,7 @@ data "azurerm_subnet" "postgres" {
 # client networks do exactly that.
 check "vnet_dns_servers" {
   assert {
-    condition     = length(try(data.azurerm_virtual_network.existing[0].dns_servers, [])) == 0
-    error_message = "network.vnet_id uses its own DNS servers (${join(", ", try(data.azurerm_virtual_network.existing[0].dns_servers, []))}). The cluster can only resolve the PostgreSQL server if they forward *.postgres.database.azure.com to Azure DNS (168.63.129.16)."
+    condition     = length(coalesce(try(data.azurerm_virtual_network.existing[0].dns_servers, null), [])) == 0
+    error_message = "network.vnet_id uses its own DNS servers (${join(", ", coalesce(try(data.azurerm_virtual_network.existing[0].dns_servers, null), []))}). The cluster can only resolve the PostgreSQL server if they forward *.postgres.database.azure.com to Azure DNS (168.63.129.16)."
   }
 }

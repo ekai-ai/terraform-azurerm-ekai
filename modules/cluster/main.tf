@@ -33,9 +33,11 @@ module "vnet" {
   tags                = local.common_tags
 
   existing = var.network.vnet_id == null ? null : {
-    vnet_id            = var.network.vnet_id
-    aks_subnet_id      = var.network.aks_subnet_id
-    postgres_subnet_id = var.network.postgres_subnet_id
+    vnet_id              = var.network.vnet_id
+    aks_subnet_id        = var.network.aks_subnet_id
+    postgres_subnet_id   = var.network.postgres_subnet_id
+    aks_subnet_cidr      = var.network.aks_subnet_cidr
+    postgres_subnet_cidr = var.network.postgres_subnet_cidr
   }
 }
 
@@ -132,9 +134,9 @@ module "postgresql_server" {
   resource_group_name                 = var.resource_group_name
   postgresql_version                  = var.postgresql_version
   enable_ha                           = var.enable_ha
-  # Subscriptions with a restricted zone set need Postgres pinned to one of
-  # AKS's zones rather than auto-assigned.
-  availability_zone            = length(var.zones) > 0 ? var.zones[0] : null
+  # Subscriptions with a restricted zone set need Postgres pinned to AKS's
+  # zones rather than auto-assigned.
+  zones                        = var.zones
   geo_redundant_backup_enabled = var.geo_redundant_backup_enabled
   env_name                     = var.env_name
   backend_db_username          = local.backend_db_username

@@ -143,7 +143,24 @@ openssl pkcs12 -in cert.pfx -nocerts -nodes -out env/<name>-tls/privkey.pem
 
 `./scripts/preflight.sh <name>` checks your settings and the certificate —
 the key matches, it isn't expired, it covers the hostnames, the chain — and
-changes nothing. `self-deploy.sh` runs it first.
+changes nothing. `self-deploy.sh` runs it first. It prints only warnings (⚠)
+and problems (✗) plus a count of the checks that passed;
+`PREFLIGHT_VERBOSE=1 ./scripts/preflight.sh <name>` lists every check.
+
+Before anything is created it also checks your az login (your own account,
+with MFA), that you can create resources and assign roles on the subscription
+(or the resource group), that you can register the deployer's app in Entra,
+the resource providers, the vCPU quota for both node pools (to start, and at
+their maximum plus upgrade surge), and Azure Policy assignments that deny a
+resource type the deploy creates (a warning: their other conditions aren't
+evaluated). Each ✗ says what to change; it exits non-zero only on those.
+
+It also checks `zones` against the zones your subscription can actually use
+for `vm_size`, `app_vm_size` and the PostgreSQL SKU in `region` — a
+subscription can be limited to some of a region's zones. On a new install
+`self-deploy.sh` then offers to set `zones` (and `enable_ha = false` when
+fewer than two zones are left) in `env/<name>.tfvars.json` for you. Once the
+cluster exists it only warns: changing `zones` replaces every node pool.
 
 ### Network
 
@@ -160,18 +177,36 @@ network = {
 }
 ```
 
+Or let the deploy create the two subnets in your VNet: give two free
+ranges of it instead of the subnet IDs.
+
+```hcl
+network = {
+  vnet_id              = "/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Network/virtualNetworks/<vnet>"
+  aks_subnet_cidr      = "10.50.32.0/22"
+  postgres_subnet_cidr = "10.50.36.0/24"
+}
+```
+
+They're named `<cluster_name>-nodes` and `<cluster_name>-postgres` (the
+second delegated to PostgreSQL), and `self-deploy-destroy.sh` deletes them
+again; the rest of the VNet is left alone. The installer offers both and
+suggests free ranges.
+
 What the VNet needs:
 
 - **Where:** the same subscription and region as the deploy. It can be in
   another resource group.
-- **AKS subnet:** no delegation, and a free address for every node and —
+- **AKS subnet** (existing or created): no delegation, and a free address for every node and —
   with classic Azure CNI, the default — every pod: 31 per node, counted at
   the node pools' maximum plus upgrade surge. The default node counts come
   to 14 nodes and 434 addresses, so a `/23`. Short on addresses? With
   `plugin_mode = "overlay"` pods get addresses from `pod_cidr`, outside the
   VNet, and the subnet only needs one per node.
 - **PostgreSQL subnet:** delegated to `Microsoft.DBforPostgreSQL/flexibleServers`,
-  at least a `/28`, and nothing else in it.
+  at least a `/28`, and nothing else in it. A created one is delegated for you.
+- **Ranges for created subnets:** inside the VNet's address space, and
+  overlapping none of its subnets.
 - **Address ranges:** the cluster's internal service range (`service_cidr`,
   default `10.1.0.0/16`, with `dns_service_ip` in it) and, with overlay,
   `pod_cidr` (default `10.244.0.0/16`) must not overlap the VNet, anything
@@ -201,12 +236,13 @@ What the VNet needs:
 
 AKS gets its own managed identity with Network Contributor on the AKS
 subnet. With the VNet in another resource group, `self-deploy.sh` also lets
-the deployer read and join it, and nothing more; with your own DNS zone,
+the deployer read and join it, and nothing more (with created subnets, also
+create and delete subnets in it); with your own DNS zone,
 it gets Private DNS Zone Contributor on that zone — see
 [PERMISSIONS.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/PERMISSIONS.md).
 `preflight.sh` checks all of the above that Azure can show it (not networks
 behind a VPN), and `self-deploy-destroy.sh` leaves your VNet and DNS zone
-in place.
+in place (deleting only subnets it created).
 
 The network settings are for a new install: changing them on an existing
 one means a new cluster, which `self-deploy.sh` refuses to do.
@@ -261,6 +297,12 @@ the generated passwords, the AKS cluster, the VNet, the DNS zone —
 `self-deploy.sh` stops and changes nothing. That usually means a setting was
 changed that can only be applied by recreating it; undo it, or re-run with
 `--allow-replace` if losing that data really is intended.
+
+The exception is a resource Terraform has marked tainted: it's replaced
+without `--allow-replace`, after `self-deploy.sh` lists it. That's usually a
+create an earlier run didn't finish, which holds nothing yet. But Terraform
+marks a `terraform taint` (or `-replace`) by hand the same way, so tainting
+the database or the cluster by hand replaces it on the next run.
 
 The deployer Service Principal's `az` login and the cluster's kubeconfig stay
 in temporary files for the run: your own `az login` and `~/.kube/config` are
@@ -336,19 +378,25 @@ requires. Not something to ask a real customer to grant.
 
 **`AvailabilityZoneNotSupported`** — the target region/subscription
 combination doesn't have all three availability zones available (common on
-smaller or trial subscriptions). Set `zones = ["1"]` (or whichever zone
-numbers `az vm list-skus --location <region> --query "[?name=='<vm_size>'].locationInfo[].zones" -o tsv`
-actually reports) in that env's tfvars, and `enable_ha = false` — Azure
-Postgres Flexible Server's zone-redundant HA needs 2+ zones.
+smaller or trial subscriptions). `preflight.sh` catches this before
+anything is created and names the zones that work; set `zones` to those in
+that env's tfvars (`self-deploy.sh` offers to on a new install), and
+`enable_ha = false` if only one is left — PostgreSQL's zone-redundant HA
+puts its standby in the second of `zones`. `az vm list-skus --location
+<region> --size <vm_size> --all` shows the same: the region's zones are under
+`locationInfo`, and the ones your subscription can't use under
+`restrictions` (`type` `Zone`).
 
 **`InsufficientVCPUQuota` / cluster-autoscaler stuck in `Backoff` with
-`exceeding approved Total Regional Cores quota`** — a subscription-wide
-vCPU cap, not specific to any one region (the same limit applies across all
-regions on a given subscription — switching region does not help). Request
-a quota increase for "Total Regional vCPUs" in the Azure Portal (often
-auto-approved within minutes on a pay-as-you-go subscription), or lower
-`app_vm_size`/`vm_size` and raise `app_node_pool_max_count` in that env's
-tfvars so more, smaller nodes fit in the existing budget.
+`exceeding approved Total Regional Cores quota`** — the subscription's vCPU
+cap in that region ("Total Regional vCPUs"), or the cap for one VM family.
+Each region has its own: one subscription can have 80 in one region and 10
+in another. `preflight.sh` checks both against the node pools before
+anything is created. Request a quota increase in the Azure Portal (often
+auto-approved within minutes on a pay-as-you-go subscription), pick a region
+with more quota for a new install, or lower `app_vm_size`/`vm_size` and
+raise `app_node_pool_max_count` in that env's tfvars so more, smaller nodes
+fit in the existing budget.
 
 **`context deadline exceeded` / `TLS handshake timeout` on the first
 Helm releases (`nginx_ingress`, `argocd`, ...) right after a fresh
@@ -356,9 +404,12 @@ AKS cluster comes up** — a brief, non-deterministic window where
 `azurerm_kubernetes_cluster` reports `Succeeded` but the API server can't
 yet reliably answer heavy calls (Helm's pre-install schema discovery is one).
 Already worked around in code (`time_sleep.wait_for_aks_api_propagation`,
-`modules/cluster/main.tf`) — if it still happens, the Helm release is often
-left in `failed` status, which blocks a retry's fresh install with "cannot
-re-use a name that is still in use." Clear it first:
+`modules/cluster/main.tf`), and `self-deploy.sh` tries an apply that failed
+on such a timeout twice more, a minute apart. Before each try it deletes any
+Helm install the timeout left unfinished (`pending-install`), which would
+otherwise fail the next one with "cannot re-use a name that is still in
+use." If that error still comes up (a release left `failed`, or Terraform
+run by hand), clear the release yourself:
 
 ```bash
 helm uninstall <name> -n <namespace>   # e.g. argocd -n argocd

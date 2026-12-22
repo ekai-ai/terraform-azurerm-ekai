@@ -226,15 +226,23 @@ variable "network" {
   description = <<-EOT
     The network AKS and PostgreSQL go in. Every field is optional; the
     defaults are what every install so far has.
-      vnet_id, aks_subnet_id, postgres_subnet_id -- your own VNet and two of
-        its subnets, instead of a VNet created from the CIDRs above. All three
-        or none. The VNet has to be in subscription_id and `region` (it can be
-        in another resource group); postgres_subnet_id has to be delegated to
+      vnet_id -- your own VNet, instead of a VNet created from the CIDRs
+        above. It has to be in subscription_id and `region` (it can be in
+        another resource group). AKS and PostgreSQL go in two of its subnets,
+        either ones you already have or two created here:
+      aks_subnet_id, postgres_subnet_id -- two existing subnets of vnet_id.
+        postgres_subnet_id has to be delegated to
         Microsoft.DBforPostgreSQL/flexibleServers and hold nothing else; and
         aks_subnet_id needs an address for every node and, with classic Azure
         CNI, every pod (31 per node, at the node pools' maximum plus upgrade
-        surge -- a /23 for the default counts). AKS then gets its own managed
-        identity with Network Contributor on aks_subnet_id.
+        surge -- a /23 for the default counts).
+      aks_subnet_cidr, postgres_subnet_cidr -- instead of the two IDs: free
+        ranges of vnet_id for two subnets created here (<cluster_name>-nodes
+        and <cluster_name>-postgres, the second delegated to PostgreSQL), and
+        deleted again on destroy. Same sizes as above; PostgreSQL's at most a
+        /28.
+        Either way AKS gets its own managed identity with Network Contributor
+        on its subnet.
       postgres_private_dns_zone_id -- with vnet_id: an existing private DNS
         zone (e.g. a central one in a hub) for the PostgreSQL server's
         address, instead of one created in the env's resource group. Its name
@@ -256,6 +264,8 @@ variable "network" {
     vnet_id                      = optional(string)
     aks_subnet_id                = optional(string)
     postgres_subnet_id           = optional(string)
+    aks_subnet_cidr              = optional(string)
+    postgres_subnet_cidr         = optional(string)
     postgres_private_dns_zone_id = optional(string)
     plugin_mode                  = optional(string, "")
     pod_cidr                     = optional(string, "10.244.0.0/16")
@@ -276,13 +286,36 @@ variable "network" {
   }
 
   validation {
-    condition = (var.network.vnet_id == null
-      ? var.network.aks_subnet_id == null && var.network.postgres_subnet_id == null
-      : alltrue([for s in [var.network.aks_subnet_id, var.network.postgres_subnet_id] :
+    condition = var.network.vnet_id != null || alltrue([
+      for v in [var.network.aks_subnet_id, var.network.postgres_subnet_id, var.network.aks_subnet_cidr, var.network.postgres_subnet_cidr] : v == null
+    ])
+    error_message = "network.aks_subnet_id, postgres_subnet_id, aks_subnet_cidr and postgres_subnet_cidr only go with network.vnet_id. Without your own VNet, leave them unset."
+  }
+
+  validation {
+    condition = var.network.vnet_id == null || (
+      var.network.aks_subnet_cidr == null && var.network.postgres_subnet_cidr == null
+      ? alltrue([for s in [var.network.aks_subnet_id, var.network.postgres_subnet_id] :
         try(startswith(lower(s), "${lower(var.network.vnet_id)}/subnets/") && length(split("/", s)) == 11, false)
       ]) && try(lower(var.network.aks_subnet_id) != lower(var.network.postgres_subnet_id), false)
+      : var.network.aks_subnet_id == null && var.network.postgres_subnet_id == null
+      && var.network.aks_subnet_cidr != null && var.network.postgres_subnet_cidr != null
     )
-    error_message = "With network.vnet_id, set network.aks_subnet_id and network.postgres_subnet_id to two different subnets of that VNet (<vnet_id>/subnets/<name>). Without it, leave both unset."
+    error_message = "With network.vnet_id, set either network.aks_subnet_id and network.postgres_subnet_id (two different existing subnets of that VNet, <vnet_id>/subnets/<name>), or network.aks_subnet_cidr and network.postgres_subnet_cidr (two free ranges of it, for subnets created here) -- not a mix."
+  }
+
+  validation {
+    # A mix (only one range set) is left to the validation above.
+    condition = var.network.aks_subnet_cidr == null || var.network.postgres_subnet_cidr == null || try(
+      alltrue([for c in [var.network.aks_subnet_cidr, var.network.postgres_subnet_cidr] : can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$", c))])
+      && cidrhost(var.network.aks_subnet_cidr, 0) == split("/", var.network.aks_subnet_cidr)[0]
+      && cidrhost(var.network.postgres_subnet_cidr, 0) == split("/", var.network.postgres_subnet_cidr)[0]
+      && tonumber(split("/", var.network.postgres_subnet_cidr)[1]) <= 28
+      && cidrhost("${split("/", var.network.aks_subnet_cidr)[0]}/${min(tonumber(split("/", var.network.aks_subnet_cidr)[1]), tonumber(split("/", var.network.postgres_subnet_cidr)[1]))}", 0)
+      != cidrhost("${split("/", var.network.postgres_subnet_cidr)[0]}/${min(tonumber(split("/", var.network.aks_subnet_cidr)[1]), tonumber(split("/", var.network.postgres_subnet_cidr)[1]))}", 0),
+      false
+    )
+    error_message = "network.aks_subnet_cidr and network.postgres_subnet_cidr have to be IPv4 network addresses in CIDR form (e.g. 10.50.32.0/22, not 10.50.33.0/22) that don't overlap, and postgres_subnet_cidr a /28 or bigger."
   }
 
   validation {
@@ -320,10 +353,11 @@ variable "network" {
   }
 
   validation {
-    condition = var.network.plugin_mode != "overlay" || var.network.aks_subnet_id == null || try(alltrue([
-      for i in [4, 8, 10] : length(split("/", var.network.aks_subnet_id)[i]) <= 63
+    condition = var.network.plugin_mode != "overlay" || var.network.vnet_id == null || try(alltrue([
+      # A created subnet is named <cluster_name>-nodes (modules/vnet).
+      for i in [4, 8, 10] : length(split("/", coalesce(var.network.aks_subnet_id, "${var.network.vnet_id}/subnets/${coalesce(var.cluster_name, "ekai-saas-aks-${var.env_name}")}-nodes"))[i]) <= 63
     ]), false)
-    error_message = "With plugin_mode = \"overlay\", the resource group, VNet and subnet names in network.aks_subnet_id have to be 63 characters or fewer: AKS uses them as Kubernetes labels."
+    error_message = "With plugin_mode = \"overlay\", the names of the AKS subnet's resource group, VNet and subnet (in network.aks_subnet_id; with created subnets, network.vnet_id's and <cluster_name>-nodes) have to be 63 characters or fewer: AKS uses them as Kubernetes labels."
   }
 
   validation {
@@ -355,7 +389,7 @@ variable "sku_tier" {
 }
 
 variable "zones" {
-  description = "Availability zones for both AKS node pools -- spreads nodes so a single zone outage doesn't take the whole pool down. Defaults to all three; not every Azure region supports availability zones -- set to [] for one that doesn't (an unsupported zone number fails the apply outright, it does not silently fall back)."
+  description = "Availability zones for both AKS node pools -- spreads nodes so a single zone outage doesn't take the whole pool down. The PostgreSQL server goes in the first and its HA standby in the second. Defaults to all three; not every Azure region supports availability zones, and a subscription can be limited to some of them -- set to [] for a region without zones (an unsupported zone number fails the apply outright, it does not silently fall back). preflight.sh checks them against what the subscription can use."
   type        = list(string)
   default     = ["1", "2", "3"]
 }
@@ -421,9 +455,14 @@ variable "postgres_flexible_server_storage_mb" {
 }
 
 variable "enable_ha" {
-  description = "Enable PostgreSQL zone-redundant HA (standby in a different availability zone). Requires a General Purpose/Memory Optimized SKU -- not available on Burstable. Defaults to true -- this repo is for production client deployments; set false for a cheaper non-prod env (alongside a Burstable postgres_flexible_server_sku_name)."
+  description = "Enable PostgreSQL zone-redundant HA (standby in a different availability zone). Requires a General Purpose/Memory Optimized SKU -- not available on Burstable. Defaults to true -- this repo is for production client deployments; set false for a cheaper non-prod env (alongside a Burstable postgres_flexible_server_sku_name). Needs at least two zones."
   type        = bool
   default     = true
+
+  validation {
+    condition     = !var.enable_ha || length(distinct(var.zones)) != 1
+    error_message = "enable_ha = true puts the PostgreSQL standby in a second zone, but zones = ${jsonencode(var.zones)} has only one. Set enable_ha = false, or add a zone the subscription can use."
+  }
 }
 
 variable "geo_redundant_backup_enabled" {

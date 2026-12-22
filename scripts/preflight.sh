@@ -5,8 +5,13 @@
 # Usage:  ./scripts/preflight.sh <ENV>
 #
 # Changes nothing. Checks the settings, the globally unique names, the
-# resource group, the network and a certificate you bring, printing ✓ / ⚠ / ✗
-# per check; exits 1 if anything is ✗. self-deploy.sh runs this first.
+# resource group, the availability zones, the network and a certificate you
+# bring, printing ✓ / ⚠ / ✗ per check; exits 1 if anything is ✗.
+# self-deploy.sh runs this first.
+#
+# With PREFLIGHT_FIX_FILE set (by self-deploy.sh), a zone setting that would
+# fail a new install is also written there as the {zones, enable_ha} that
+# would work, for self-deploy.sh to offer.
 #
 # Requires: terraform, jq, openssl, and az logged in to the subscription
 # (without it, the Azure checks are skipped with a warning).
@@ -36,14 +41,46 @@ source "${SCRIPT_DIR}/lib/azure.sh"
 source "${SCRIPT_DIR}/lib/net.sh"
 # shellcheck source=lib/tls.sh
 source "${SCRIPT_DIR}/lib/tls.sh"
+# shellcheck source=lib/zones.sh
+source "${SCRIPT_DIR}/lib/zones.sh"
+# shellcheck source=lib/quota.sh
+source "${SCRIPT_DIR}/lib/quota.sh"
+# shellcheck source=lib/policy.sh
+source "${SCRIPT_DIR}/lib/policy.sh"
+
+PREFLIGHT_TMP=$(mktemp -d)
+trap 'rm -rf "${PREFLIGHT_TMP:?}"' EXIT
 
 echo "==> Preflight checks for ${ENV}"
 cfg_load "${ENV}"
-echo "  ✓ settings in ${CFG_FILE} are valid"
+check_ok "settings in ${CFG_FILE} are valid"
 
 DNS_ZONE=$(cfg_get dns_zone)
 TLS_SOURCE=$(cfg_get tls.source)
 HOSTS=("portal.${DNS_ZONE}" "backend.${DNS_ZONE}" "erd.${DNS_ZONE}" "$(cfg_get argocd_ingress_host)")
+
+# self-deploy.sh does its Azure changes as you: a service principal login is
+# usually the last run's deployer, which can't create another. MFA is read
+# from the token's amr claim, when it's there.
+check_login() {
+  local sub account type name amr
+  sub=$(cfg_get subscription_id)
+  account=$(az account show --subscription "${sub}" --query user -o json 2>/dev/null) || account='{}'
+  type=$(jq -r '.type // ""' <<<"${account}")
+  name=$(jq -r '.name // ""' <<<"${account}")
+  if [[ "${type}" == "servicePrincipal" ]]; then
+    check_fail "az is signed in as a service principal or managed identity (${name}), most likely an earlier run's deployer. self-deploy.sh needs your own account: run az login, then run this again."
+    return 0
+  fi
+  amr=$(token_claims "${sub}" | jq -r 'if (.amr | type) == "array" then .amr | join(" ") else empty end' 2>/dev/null || true)
+  if [[ -z "${amr}" ]]; then
+    check_ok "signed in to Azure as ${name}"
+  elif grep -qw mfa <<<"${amr}"; then
+    check_ok "signed in to Azure as ${name}, with MFA"
+  else
+    check_warn "signed in to Azure as ${name} without MFA (${amr}). Azure is making MFA mandatory for changes made through the CLI, so self-deploy.sh's may be refused: run az login again and complete MFA."
+  fi
+}
 
 # A name that's already this env's (a re-run) is fine.
 check_names() {
@@ -102,6 +139,7 @@ check_resource_group() {
     check_warn "couldn't look at resource group ${rg}; skipping its checks."
     return 0
   fi
+  RG_MODE="${mode}"
   case "${mode}" in
     new)
       check_ok "resource group ${rg} doesn't exist yet; self-deploy.sh creates it, tagged ${EKAI_MANAGED_TAG}=${env}"
@@ -143,6 +181,394 @@ check_resource_group() {
       fi
       ;;
   esac
+}
+
+# cluster_state: sets CLUSTER_STATE to exists, new (no cluster yet) or
+# unknown (az's error in CLUSTER_ERR). Asks Azure once.
+CLUSTER_STATE=""
+CLUSTER_ERR=""
+cluster_state() {
+  [[ -n "${CLUSTER_STATE}" ]] && return 0
+  if CLUSTER_ERR=$(az aks show --resource-group "$(cfg_get resource_group_name)" --name "$(cfg_get cluster_name)" \
+    --subscription "$(cfg_get subscription_id)" -o none 2>&1); then
+    CLUSTER_STATE=exists
+  elif grep -qE 'ResourceNotFound|ResourceGroupNotFound' <<<"${CLUSTER_ERR}"; then
+    CLUSTER_STATE=new
+  else
+    CLUSTER_STATE=unknown
+  fi
+}
+
+# PostgreSQL server names are global, and a destroyed server keeps its name
+# while Azure drops it (ServerDropping) -- a quick redeploy of the same env
+# then fails at the PostgreSQL step.
+check_postgres_name() {
+  local sub rg region name available state
+  sub=$(cfg_get subscription_id)
+  rg=$(cfg_get resource_group_name)
+  region=$(azure_name_key "$(cfg_get region)")
+  name="ekai-$(cfg_get env_name)-db-$(cfg_get region)"
+  if state=$(az postgres flexible-server show --name "${name}" --resource-group "${rg}" --subscription "${sub}" --query state -o tsv 2>/dev/null); then
+    check_ok "PostgreSQL server ${name} already exists in ${rg} (a re-run, state ${state})"
+    return 0
+  fi
+  available=$(az rest --method post --only-show-errors \
+    --uri "https://management.azure.com/subscriptions/${sub}/providers/Microsoft.DBforPostgreSQL/locations/${region}/checkNameAvailability?api-version=2024-08-01" \
+    --body "{\"name\": \"${name}\", \"type\": \"Microsoft.DBforPostgreSQL/flexibleServers\"}" --query nameAvailable -o tsv 2>/dev/null || true)
+  case "${available}" in
+    true) check_ok "PostgreSQL server name ${name} is free" ;;
+    false) check_fail "PostgreSQL server name ${name} is taken. If this env was destroyed in the last hour or so, Azure is still dropping the old server -- wait and run again; otherwise pick a different env_name (server names are global)." ;;
+    *) check_warn "couldn't check whether PostgreSQL server name ${name} is free (Microsoft.DBforPostgreSQL may not be registered in this subscription yet)." ;;
+  esac
+}
+
+# vm_skus_file: prints the file with the region's VM SKUs (lib/zones.sh),
+# fetched once; returns 1, with az's error in ${PREFLIGHT_TMP}/vm-skus.err,
+# if it can't be.
+vm_skus_file() {
+  local f="${PREFLIGHT_TMP}/vm-skus.json"
+  if [[ ! -e "${f}.done" ]]; then
+    echo "  … reading the VM sizes available in $(cfg_get region) (Azure can take a minute)" >&2
+    zones_vm_skus "$(cfg_get subscription_id)" "$(azure_name_key "$(cfg_get region)")" >"${f}" 2>"${PREFLIGHT_TMP}/vm-skus.err" || : >"${f}"
+    : >"${f}.done"
+  fi
+  [[ -s "${f}" ]] || return 1
+  echo "${f}"
+}
+
+# The zones, VM sizes and PostgreSQL SKU against what this subscription can
+# use in the region (lib/zones.sh). A subscription limited to some of a
+# region's zones otherwise fails the apply part-way through.
+check_zones() {
+  local sub region tmp vm_skus pg_file cfg plan zones problems=() problem fix what suggest size_fix other_family setting size state
+  sub=$(cfg_get subscription_id)
+  region=$(azure_name_key "$(cfg_get region)")
+  zones=$(cfg_get zones)
+  tmp=$(mktemp -d)
+
+  if ! vm_skus=$(vm_skus_file); then
+    check_warn "couldn't list the VM sizes this subscription can use in ${region} ($(grep -m1 . "${PREFLIGHT_TMP}/vm-skus.err" || echo "timed out")); skipping the zone checks."
+    rm -rf "${tmp:?}"
+    return 0
+  fi
+  pg_file="${tmp}/pg.json"
+  if ! zones_pg_skus "${sub}" "${region}" >"${pg_file}" 2>"${tmp}/err"; then
+    check_warn "couldn't list PostgreSQL's SKUs in ${region} ($(grep -m1 . "${tmp}/err" || echo "timed out")); its zones weren't checked."
+    pg_file=""
+  elif [[ "$(jq -r '.[0].restricted // empty' "${pg_file}")" == "Enabled" ]]; then
+    check_fail "PostgreSQL Flexible Server is restricted for this subscription in ${region}. Pick another region, or ask Azure support to enable it (quota request: PostgreSQL Flexible Server, region access)."
+  fi
+  cfg=$(jq -c '{zones, vm_size, app_vm_size, postgres_sku: .postgres_flexible_server_sku_name, enable_ha}' <<<"${CFG_JSON}")
+  if ! plan=$(zones_plan "${vm_skus}" "${pg_file}" "${region}" "${cfg}"); then
+    check_warn "couldn't read Azure's SKU lists for ${region}; skipping the zone checks."
+    rm -rf "${tmp:?}"
+    return 0
+  fi
+  rm -rf "${tmp:?}"
+
+  # A size this subscription can't use: suggest ones it can, and on a new
+  # install hand the first to self-deploy.sh to offer (vm_size's family is
+  # put last for app_vm_size, so the two pools don't share one quota).
+  size_fix="{}"
+  other_family=""
+  while IFS=$'\t' read -r setting size state; do
+    case "${state}" in
+      missing | location)
+        suggest=$(zones_suggest_sizes "${vm_skus}" "${size}" "${other_family}")
+        if [[ "${state}" == "missing" ]]; then
+          check_fail "${setting} ${size} isn't offered in ${region}. Set ${setting} to a size that is."
+        else
+          check_fail "${setting} ${size} isn't available to this subscription in ${region} (NotAvailableForSubscription). Set ${setting} to another size${suggest:+ -- this subscription can use $(paste -sd, <<<"${suggest}" | sed 's/,/, /g')}, or ask Azure support to enable it."
+        fi
+        if [[ -n "${suggest}" ]]; then
+          size_fix=$(jq -c --arg k "${setting}" --arg v "$(head -1 <<<"${suggest}")" '. + {($k): $v}' <<<"${size_fix}")
+          [[ "${setting}" == "vm_size" ]] && other_family=$(zones_size_family "${vm_skus}" "$(head -1 <<<"${suggest}")")
+        fi
+        ;;
+      *) [[ "${setting}" == "vm_size" ]] && other_family=$(zones_size_family "${vm_skus}" "${size}") ;;
+    esac
+  done < <(jq -r '.vm[] | [.setting, .size, .state] | @tsv' <<<"${plan}")
+  if [[ "${size_fix}" != "{}" ]]; then
+    cluster_state
+    if [[ "${CLUSTER_STATE}" == "new" && "${CFG_FILE}" == *.json && -n "${PREFLIGHT_FIX_FILE:-}" ]]; then
+      zones_add_fix "${PREFLIGHT_FIX_FILE}" "${size_fix}"
+      echo "    These work here: $(zones_fix_what "${size_fix}")."
+    fi
+  fi
+  case "$(jq -r '.pg.state' <<<"${plan}")" in
+    missing) check_fail "postgres_flexible_server_sku_name $(cfg_get postgres_flexible_server_sku_name) isn't offered in ${region}. Set it to a SKU that is (az postgres flexible-server list-skus --location ${region})." ;;
+    unknown) [[ -n "${pg_file}" ]] && check_warn "couldn't find postgres_flexible_server_sku_name $(cfg_get postgres_flexible_server_sku_name) in PostgreSQL's SKU list; its zones weren't checked." ;;
+  esac
+
+  while IFS= read -r problem; do
+    [[ -n "${problem}" ]] && problems+=("${problem}")
+  done < <(jq -r --arg region "${region}" --arg sku "$(cfg_get postgres_flexible_server_sku_name)" '
+    def list: if . == [] then "none" else join(", ") end;
+    (.bad[] as $b | .vm[] | select(.setting == $b.setting)
+      | "\(.setting) \(.size) can'\''t use zone(s) \($b.zones | join(", ")) in \($region) on this subscription (it can use: \(.zones | list))"),
+    (select(.primary_ok | not) | "PostgreSQL \($sku) can'\''t go in zone \(.primary), the first of zones (it can use: \(.pg.zones | list))"),
+    (select(.ha_ok | not) | if .pg.zone_redundant | not
+      then "enable_ha = true needs zone-redundant HA, which PostgreSQL \($sku) doesn'\''t offer in \($region)"
+      else "enable_ha = true puts the standby in zone \(.standby), which PostgreSQL \($sku) can'\''t use (it can use: \(.pg.zones | list))" end)
+  ' <<<"${plan}")
+
+  if [[ ${#problems[@]} -eq 0 ]]; then
+    if [[ "${zones}" == "[]" ]]; then
+      check_ok "zones = []: the node pools aren't pinned to zones"
+    elif [[ "$(jq '[.vm[] | select(.state == "ok")] | length' <<<"${plan}")" == "2" ]]; then
+      check_ok "vm_size and app_vm_size can use zones = ${zones} in ${region} on this subscription"
+    fi
+    return 0
+  fi
+
+  cluster_state
+  if [[ "${CLUSTER_STATE}" == "exists" ]]; then
+    for problem in "${problems[@]}"; do
+      check_warn "${problem}."
+    done
+    check_warn "the cluster already exists, so preflight doesn't change zones for you: existing node pools and the database stay where they are, but changing zones replaces every AKS node pool (all nodes are recreated). Until then, scaling out into a zone the subscription can't use fails -- ask Azure support to enable the zone, or plan that replacement."
+    return 0
+  fi
+  for problem in "${problems[@]}"; do
+    check_fail "${problem}."
+  done
+
+  fix=$(jq -c --argjson cfg "${cfg}" '.fix | if . == null then null else {zones, enable_ha: (if $cfg.enable_ha and (.enable_ha | not) then false else null end)} end' <<<"${plan}")
+  if [[ "${fix}" == "null" ]]; then
+    echo "    No zone works for both vm_size and app_vm_size (and PostgreSQL) here: pick other sizes or another region."
+    return 0
+  fi
+  what="zones = $(jq -c '.zones' <<<"${fix}")"
+  [[ "$(jq -r '.enable_ha' <<<"${fix}")" == "false" ]] && what+=" and enable_ha = false"
+  if [[ "${CLUSTER_STATE}" == "new" && "${CFG_FILE}" == *.json && -n "${PREFLIGHT_FIX_FILE:-}" ]]; then
+    zones_add_fix "${PREFLIGHT_FIX_FILE}" "$(jq -c '{zones} + (if .enable_ha == false then {enable_ha: false} else {} end)' <<<"${fix}")"
+    echo "    These work here: ${what}."
+  else
+    echo "    Set ${what} in ${CFG_FILE}$([[ "${CLUSTER_STATE}" == "new" && "${CFG_FILE}" == *.json ]] && echo " (self-deploy.sh offers to)")."
+  fi
+}
+
+# The resource group's mode (lib/azure.sh), once check_resource_group has
+# looked; "" if it couldn't.
+RG_MODE=""
+
+# Whether you can make self-deploy.sh's changes: create resources and assign
+# roles, on the subscription or at least the resource group. Azure's
+# permissions API answers for every role you hold, custom ones and through
+# groups included. Sets CAN_REGISTER (yes, no, unknown): registering resource
+# providers needs the subscription.
+CAN_REGISTER=unknown
+check_roles() {
+  local sub rg sub_perms rg_perms held sub_write=no sub_grant=no rg_write=no rg_grant=no caller oid _type
+  sub=$(cfg_get subscription_id)
+  rg=$(cfg_get resource_group_name)
+  if ! sub_perms=$(permissions "/subscriptions/${sub}" 2>/dev/null); then
+    check_warn "couldn't read your permissions on subscription ${sub}, so your roles weren't checked."
+    return 0
+  fi
+  perms_allow "Microsoft.Resources/subscriptions/resourceGroups/write" <<<"${sub_perms}" && sub_write=yes
+  perms_allow "Microsoft.Authorization/roleAssignments/write" <<<"${sub_perms}" && sub_grant=yes
+  CAN_REGISTER=no
+  perms_allow "Microsoft.ContainerService/register/action" <<<"${sub_perms}" && CAN_REGISTER=yes
+  if [[ -n "${RG_MODE}" && "${RG_MODE}" != "new" ]] && rg_perms=$(permissions "/subscriptions/${sub}/resourceGroups/${rg}" 2>/dev/null); then
+    perms_allow "Microsoft.ContainerService/managedClusters/write" <<<"${rg_perms}" && rg_write=yes
+    perms_allow "Microsoft.Authorization/roleAssignments/write" <<<"${rg_perms}" && rg_grant=yes
+  fi
+
+  if [[ "${sub_write}" == "yes" && "${sub_grant}" == "yes" ]]; then
+    check_ok "you can create resources and assign roles on subscription ${sub}"
+    return 0
+  fi
+  # Only to say what you have: listing assignments is slow.
+  held="couldn't list them"
+  caller=$(caller_principal)
+  if [[ -n "${caller}" ]]; then
+    IFS=$'\t' read -r oid _type <<<"${caller}"
+    held=$(az role assignment list --assignee-object-id "${oid}" --all --include-inherited --include-groups \
+      --fill-principal-name false --subscription "${sub}" -o json 2>/dev/null | role_names "${sub}" "${rg}") || held="couldn't list them"
+  fi
+  if [[ "${rg_write}" == "yes" && "${rg_grant}" == "yes" ]]; then
+    check_warn "you can create resources and assign roles in ${rg}, but not on the whole subscription (your roles: ${held}). That's enough only if the resource providers are registered (checked below)$(cfg_bool purge_vault_on_destroy && echo ", and purge_vault_on_destroy = true needs a role on the subscription"). Otherwise ask an Owner for Owner (or Contributor + User Access Administrator) on subscription ${sub}."
+  elif [[ "${RG_MODE}" == "new" ]]; then
+    check_fail "self-deploy.sh creates resource group ${rg}, registers resource providers and assigns roles, which needs Owner (or Contributor + User Access Administrator) on subscription ${sub} (your roles: ${held}). Ask an Owner to grant it -- or to create ${rg} and give you Owner on it, if the resource providers are already registered."
+  else
+    check_fail "self-deploy.sh creates resources and assigns roles, which needs Owner (or Contributor + User Access Administrator) on subscription ${sub} or on ${rg} (your roles: ${held}). Ask an Owner to grant it."
+  fi
+}
+
+# self-deploy.sh registers the deployer's app (az ad sp create-for-rbac), or
+# resets the secret of the one an earlier run registered. Tenants can turn off
+# registering apps for users; these Entra roles can still do it (role
+# template IDs).
+APP_ADMIN_ROLE_IDS='["62e90394-69f5-4237-9190-012177145e10", "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3", "158c047a-c907-4556-b7ef-446551a6b5f7"]'
+APP_DEVELOPER_ROLE_ID="cf1c38e5-3621-4004-a7cb-879624dced7c"
+check_app_registration() {
+  local sp_name caller oid _type roles admin developer app_id owners allowed
+  sp_name="ekai-terraform-${ENV}"
+  caller=$(caller_principal)
+  if [[ -z "${caller}" ]]; then
+    check_warn "couldn't resolve your az login's object ID, so whether you can register the deployer's app wasn't checked."
+    return 0
+  fi
+  IFS=$'\t' read -r oid _type <<<"${caller}"
+  # Active Entra roles only: one you'd have to activate in PIM isn't listed.
+  roles=$(az rest --method get --only-show-errors \
+    --url "https://graph.microsoft.com/v1.0/me/transitiveMemberOf/microsoft.graph.directoryRole?\$select=displayName,roleTemplateId" \
+    --query value -o json 2>/dev/null) || roles='[]'
+  admin=$(jq -r --argjson ids "${APP_ADMIN_ROLE_IDS}" '[.[] | select(.roleTemplateId as $t | $ids | index($t)) | .displayName] | first // empty' <<<"${roles}")
+  developer=$(jq -r --arg id "${APP_DEVELOPER_ROLE_ID}" '[.[] | select(.roleTemplateId == $id) | .displayName] | first // empty' <<<"${roles}")
+
+  # --display-name matches by prefix, so the exact name is picked out.
+  if ! app_id=$(az ad sp list --display-name "${sp_name}" --query "[?displayName=='${sp_name}'] | [0].appId" -o tsv 2>/dev/null); then
+    check_warn "couldn't look up service principal ${sp_name} in Entra, so whether you can register the deployer's app wasn't checked."
+    return 0
+  fi
+  if [[ -n "${app_id}" ]]; then
+    if [[ -n "${admin}" ]]; then
+      check_ok "service principal ${sp_name} exists (an earlier run); as ${admin} you can reset its secret"
+    elif ! owners=$(az ad app owner list --id "${app_id}" --query "[].id" -o tsv 2>/dev/null); then
+      check_warn "service principal ${sp_name} exists (an earlier run) and self-deploy.sh resets its secret; couldn't read its app's owners to check you can."
+    elif grep -Fxq "${oid}" <<<"${owners}"; then
+      check_ok "service principal ${sp_name} exists (an earlier run) and you own its app, so self-deploy.sh can reset its secret"
+    else
+      check_fail "service principal ${sp_name} exists (an earlier run) and self-deploy.sh resets its secret, which needs you to own its app or hold Application Administrator. Ask an owner of the app to run: az ad app owner add --id ${app_id} --owner-object-id ${oid}"
+    fi
+    return 0
+  fi
+
+  allowed=$(az rest --method get --only-show-errors --url "https://graph.microsoft.com/v1.0/policies/authorizationPolicy" \
+    --query defaultUserRolePermissions.allowedToCreateApps -o tsv 2>/dev/null || true)
+  if [[ "${allowed}" == "true" ]]; then
+    check_ok "you can register the deployer's app (${sp_name}): this tenant lets users register applications"
+  elif [[ -n "${admin}${developer}" ]]; then
+    check_ok "you can register the deployer's app (${sp_name}) as ${admin:-${developer}}"
+  elif [[ "${allowed}" == "false" ]]; then
+    check_fail "self-deploy.sh registers an app for the deployer (${sp_name}), but this tenant doesn't let users register applications and you have no Entra role that can. Ask a Global Administrator for Application Developer, then run this again."
+  else
+    check_warn "couldn't read whether this tenant lets users register applications; self-deploy.sh registers one for the deployer (${sp_name}). If it can't, you need Application Developer in Entra."
+  fi
+}
+
+# self-deploy.sh registers the resource providers that aren't yet, which
+# needs a role on the subscription (check_roles sets CAN_REGISTER).
+check_providers() {
+  local sub states missing
+  sub=$(cfg_get subscription_id)
+  if ! states=$(az provider list --subscription "${sub}" --query "[].{namespace: namespace, state: registrationState}" -o json 2>/dev/null); then
+    check_warn "couldn't list the subscription's resource providers; self-deploy.sh registers the ones it needs."
+    return 0
+  fi
+  # az lists some namespaces in lowercase (microsoft.insights).
+  missing=$(jq -r '[.[] | {key: (.namespace | ascii_downcase), value: .state}] | from_entries as $s
+    | $ARGS.positional[] | . as $n | ($s[$n | ascii_downcase] // "NotRegistered") as $state
+    | select($state != "Registered") | "\($n) (\($state))"' --args "${REQUIRED_PROVIDERS[@]}" <<<"${states}" | paste -sd, - | sed 's/,/, /g')
+  if [[ -z "${missing}" ]]; then
+    check_ok "the resource providers Ekai needs are registered"
+  elif [[ "${CAN_REGISTER}" == "no" ]]; then
+    check_fail "these resource providers aren't registered and you can't register them: ${missing}. Ask an Owner or Contributor of subscription ${sub} to run, for each: az provider register --subscription ${sub} --namespace <name>"
+  else
+    check_warn "these resource providers aren't registered yet: ${missing}. self-deploy.sh registers them."
+  fi
+}
+
+# vCPU quota (lib/quota.sh). On a new install the pools' minimum has to fit
+# in what's free; their peak (the autoscalers' maximum plus upgrade surge)
+# not fitting is a warning. Once the cluster exists its own nodes are in the
+# usage, so only the peak against the limit is looked at.
+check_quota() {
+  local sub region vm_skus cfg rows usage row name limit used free start peak
+  sub=$(cfg_get subscription_id)
+  region=$(azure_name_key "$(cfg_get region)")
+  if ! vm_skus=$(vm_skus_file); then
+    check_warn "couldn't list the VM sizes in ${region}, so the vCPU quota wasn't checked."
+    return 0
+  fi
+  usage="${PREFLIGHT_TMP}/usage.json"
+  if ! az vm list-usage --location "${region}" --subscription "${sub}" -o json >"${usage}" 2>/dev/null; then
+    check_warn "couldn't read the vCPU quota in ${region} (az vm list-usage); it wasn't checked."
+    return 0
+  fi
+  cfg=$(jq -c '{vm_size, app_vm_size, system_min: .system_node_pool_min_count, system_max: .system_node_pool_max_count,
+    app_min: .app_node_pool_min_count, app_max: .app_node_pool_max_count}' <<<"${CFG_JSON}")
+  if ! rows=$(quota_plan "${vm_skus}" "${usage}" "${cfg}" | jq -c '.[]'); then
+    check_warn "couldn't read the vCPU quota in ${region}; it wasn't checked."
+    return 0
+  fi
+  cluster_state
+  while IFS= read -r row; do
+    [[ -n "${row}" ]] || continue
+    IFS=$'\t' read -r name limit used free start peak < <(jq -r '[.name, .limit, .used, .free, .start, .peak] | @tsv' <<<"${row}")
+    if [[ "${CLUSTER_STATE}" == "exists" ]]; then
+      if [[ ${limit} -lt ${peak} ]]; then
+        check_warn "${name} quota in ${region} is ${limit}, but the node pools at their maximum plus upgrade surge need ${peak}. Request an increase (Azure portal: Quotas > Compute) or lower the node pool maximums."
+      else
+        check_ok "${name} quota in ${region}: ${limit}, enough for the node pools' peak (${peak})"
+      fi
+    elif [[ ${free} -lt ${start} ]]; then
+      check_fail "${name} quota in ${region}: ${free} free of ${limit} (${used} in use), but the node pools need ${start} to start. Request an increase (Azure portal: Quotas > Compute), pick another vm_size/app_vm_size, or lower the node pool minimums."
+    elif [[ ${free} -lt ${peak} ]]; then
+      check_warn "${name} quota in ${region}: ${free} free of ${limit}, enough to start (${start}) but not for the autoscalers' maximum plus upgrade surge (${peak}): scaling out or upgrading can stall. Request an increase (Azure portal: Quotas > Compute) or lower the node pool maximums."
+    else
+      check_ok "${name} quota in ${region}: ${free} free, enough for the node pools' peak (${peak})"
+    fi
+  done <<<"${rows}"
+}
+
+# Azure Policy assignments that may deny what the deploy creates
+# (lib/policy.sh). Only a warning: their other conditions aren't evaluated.
+check_policy() {
+  local sub rg dir id n rows count
+  sub=$(cfg_get subscription_id)
+  rg=$(cfg_get resource_group_name)
+  dir="${PREFLIGHT_TMP}/policy"
+  mkdir -p "${dir}"
+  if ! az policy assignment list --disable-scope-strict-match --subscription "${sub}" -o json >"${dir}/all.json" 2>/dev/null ||
+    ! policy_applicable "${dir}/all.json" "${sub}" "${rg}" >"${dir}/assignments.json"; then
+    check_warn "couldn't list the Azure Policy assignments on subscription ${sub}; a policy that denies what Ekai creates would only show in the apply."
+    return 0
+  fi
+  if [[ "$(jq 'length' "${dir}/assignments.json")" == "0" ]]; then
+    check_ok "no enforced Azure Policy assignment covers ${rg}"
+    return 0
+  fi
+  # Initiatives, then every definition they or the assignments use: the list
+  # has the built-in and this subscription's own, the rest are read one by one.
+  : >"${dir}/sets.jsonl"
+  while IFS= read -r id; do
+    az rest --method get --only-show-errors --url "https://management.azure.com${id}?api-version=2023-04-01" -o json >>"${dir}/sets.jsonl" 2>/dev/null || true
+  done < <(jq -r '.[].policyDefinitionId | select(test("/policySetDefinitions/"; "i"))' "${dir}/assignments.json" | sort -u)
+  jq -s '.' "${dir}/sets.jsonl" >"${dir}/sets.json"
+  if ! az policy definition list --subscription "${sub}" -o json >"${dir}/defs.json" 2>/dev/null; then
+    check_warn "couldn't read the Azure Policy definitions; whether a policy denies what Ekai creates wasn't checked."
+    return 0
+  fi
+  : >"${dir}/more.jsonl"
+  n=0
+  while IFS= read -r id; do
+    n=$((n + 1))
+    [[ ${n} -le 30 ]] || break
+    az rest --method get --only-show-errors --url "https://management.azure.com${id}?api-version=2023-04-01" -o json >>"${dir}/more.jsonl" 2>/dev/null || true
+  done < <(jq -r --slurpfile defs "${dir}/defs.json" '
+      ([$defs[0][].id | ascii_downcase] | map({key: ., value: true}) | from_entries) as $known
+      | [(.[].policyDefinitionId // empty | select(test("/policyDefinitions/"; "i"))), (.[].properties.policyDefinitions[]?.policyDefinitionId)]
+      | unique[] | select($known[ascii_downcase] | not)' \
+    <(jq -s '.[0] + .[1]' "${dir}/assignments.json" "${dir}/sets.json"))
+  jq -s '.[0] + .[1:]' "${dir}/defs.json" "${dir}/more.jsonl" >"${dir}/all-defs.json"
+
+  if ! rows=$(policy_denies "${dir}/assignments.json" "${dir}/all-defs.json" "${dir}/sets.json"); then
+    check_warn "couldn't evaluate the Azure Policy assignments on ${rg}; skipping that check."
+    return 0
+  fi
+  count=$(jq 'length' <<<"${rows}")
+  if [[ "${count}" == "0" ]]; then
+    check_ok "no enforced Azure Policy assignment denies the resource types Ekai creates"
+    return 0
+  fi
+  while IFS= read -r row; do
+    check_warn "${row}"
+  done < <(jq -r '.[:8][] | "Azure Policy \"\(.assignment)\" denies with \"\(.definition)\" (\(if .types == "any" then "any resource type" else .types | join(", ") end)), assigned at \(.scope). If its conditions match what Ekai creates, the apply fails part-way -- check them, or ask your Azure admins for an exemption on \($rg)."' --arg rg "${rg}" <<<"${rows}")
+  [[ ${count} -gt 8 ]] && check_warn "... and $((count - 8)) more Azure Policy deny rules like these."
+  return 0
 }
 
 # Classic Azure CNI gives pods VNet addresses, so pod_cidr only counts with overlay.
@@ -191,7 +617,7 @@ check_ranges() {
 check_network() {
   local sub rg region vnet_id aks_subnet_id pg_subnet_id vnet_rg vnet_name tmp
   local vnet_json usage_json aks_json pg_json location dns peered key range other
-  local delegations nsg route_table default_hop prefix sys app max_nodes needed free aks_err
+  local delegations nsg route_table default_hop prefix sys app max_nodes needed free
   sub=$(cfg_get subscription_id)
   rg=$(cfg_get resource_group_name)
   region=$(cfg_get region)
@@ -238,6 +664,15 @@ check_network() {
     check_warn "${vnet_name} uses its own DNS servers (${dns}). The cluster can only find the PostgreSQL server if they forward *.postgres.database.azure.com to Azure DNS (168.63.129.16)."
   fi
 
+  if network_creates_subnets; then
+    check_new_subnets "${vnet_json}"
+    if [[ "$(azure_name_key "${vnet_rg}")" != "$(azure_name_key "${rg}")" ]]; then
+      echo "  self-deploy.sh lets the deployer read and join ${vnet_name}, create and delete subnets in it, and give AKS Network Contributor on its own -- your account needs Owner or User Access Administrator on ${vnet_name}."
+    fi
+    rm -rf "${tmp:?}"
+    return 0
+  fi
+
   aks_json=$(jq --arg id "${aks_subnet_id}" '.subnets[]? | select((.id | ascii_downcase) == ($id | ascii_downcase))' <<<"${vnet_json}")
   pg_json=$(jq --arg id "${pg_subnet_id}" '.subnets[]? | select((.id | ascii_downcase) == ($id | ascii_downcase))' <<<"${vnet_json}")
 
@@ -254,9 +689,10 @@ check_network() {
 
     # First install only: on a re-run the nodes already hold their addresses.
     # Same count as modules/aks.
-    if aks_err=$(az aks show --resource-group "${rg}" --name "$(cfg_get cluster_name)" --subscription "${sub}" -o none 2>&1); then
+    cluster_state
+    if [[ "${CLUSTER_STATE}" == "exists" ]]; then
       check_ok "the cluster already exists in ${aks_subnet_id##*/} (a re-run)"
-    elif grep -qE 'ResourceNotFound|ResourceGroupNotFound' <<<"${aks_err}"; then
+    elif [[ "${CLUSTER_STATE}" == "new" ]]; then
       sys=$(cfg_get system_node_pool_max_count)
       app=$(cfg_get app_node_pool_max_count)
       max_nodes=$((sys + (sys * 6 + 9) / 10 + app + (app + 1) / 2))
@@ -275,7 +711,7 @@ check_network() {
         check_fail "${aks_subnet_id##*/} has ${free} free addresses, but up to ${max_nodes} nodes (the autoscalers' maximum plus upgrade surge) need ${needed} -- 31 each with classic Azure CNI. Use a bigger subnet, lower the node pool maximums, or set network.plugin_mode = \"overlay\" (one address per node)."
       fi
     else
-      check_warn "couldn't tell whether the cluster exists yet ($(head -1 <<<"${aks_err}")), so the free addresses in ${aks_subnet_id##*/} weren't checked."
+      check_warn "couldn't tell whether the cluster exists yet ($(head -1 <<<"${CLUSTER_ERR}")), so the free addresses in ${aks_subnet_id##*/} weren't checked."
     fi
 
     # AKS leaves a subnet's network security group alone.
@@ -319,6 +755,68 @@ check_network() {
     echo "  self-deploy.sh lets the deployer read and join ${vnet_name}, and give AKS Network Contributor on ${aks_subnet_id##*/} -- your account needs Owner or User Access Administrator on ${vnet_name}."
   fi
   rm -rf "${tmp:?}"
+}
+
+# network.aks_subnet_cidr/postgres_subnet_cidr: the two ranges Terraform
+# creates subnets from have to be free ranges of the VNet. On a re-run the
+# subnets already exist under the names modules/vnet gives them.
+check_new_subnets() {
+  local vnet_json="$1" vnet_name cluster key setting cidr name existing other space inside len sys app max_nodes needed usable sub_name sub_prefixes p
+  vnet_name=$(jq -r '.name' <<<"${vnet_json}")
+  cluster=$(cfg_get cluster_name)
+  for key in aks postgres; do
+    setting="network.${key}_subnet_cidr"
+    cidr=$(cfg_get "${setting}")
+    name="${cluster}-$([[ "${key}" == aks ]] && echo nodes || echo postgres)"
+    existing=$(jq -r --arg n "${name}" '.subnets[]? | select(.name == $n) | (.addressPrefix // .addressPrefixes[0] // "")' <<<"${vnet_json}")
+    if [[ -n "${existing}" ]]; then
+      if [[ "${existing}" == "${cidr}" ]]; then
+        check_ok "subnet ${name} (${cidr}) already exists in ${vnet_name} (a re-run)"
+      else
+        check_fail "${vnet_name} already has a subnet ${name} with ${existing}, but ${setting} is ${cidr}. Set ${setting} back to ${existing}: a subnet in use can't change its range."
+      fi
+      continue
+    fi
+    inside=0
+    for space in $(jq -r '.addressSpace.addressPrefixes[]' <<<"${vnet_json}"); do
+      if cidr_overlap "${cidr}" "${space}" && [[ ${cidr#*/} -ge ${space#*/} ]]; then
+        inside=1
+      fi
+    done
+    if [[ ${inside} -eq 0 ]]; then
+      check_fail "${setting} ${cidr} isn't inside ${vnet_name}'s address space ($(jq -r '.addressSpace.addressPrefixes | join(", ")' <<<"${vnet_json}")). Pick a free range in it."
+      continue
+    fi
+    other=$(jq -r '.subnets[]? | "\(.name) \(.addressPrefix // (.addressPrefixes // [] | join(" ")))"' <<<"${vnet_json}" | while read -r sub_name sub_prefixes; do
+      for p in ${sub_prefixes}; do
+        if cidr_overlap "${cidr}" "${p}"; then
+          echo "${sub_name} (${p})"
+        fi
+      done
+    done | paste -sd, - | sed 's/,/, /g')
+    if [[ -n "${other}" ]]; then
+      check_fail "${setting} ${cidr} overlaps ${vnet_name}'s subnet ${other}. Pick a range no subnet uses."
+      continue
+    fi
+    check_ok "${setting} ${cidr} is free in ${vnet_name}; subnet ${name} will be created there"
+  done
+
+  # Same count as modules/aks, on the range instead of the free addresses.
+  cidr=$(cfg_get network.aks_subnet_cidr)
+  len=${cidr#*/}
+  sys=$(cfg_get system_node_pool_max_count)
+  app=$(cfg_get app_node_pool_max_count)
+  max_nodes=$((sys + (sys * 6 + 9) / 10 + app + (app + 1) / 2))
+  needed=${max_nodes}
+  [[ "$(cfg_get network.plugin_mode)" == "overlay" ]] || needed=$((max_nodes * 31))
+  usable=$(((1 << (32 - len)) - 5))
+  if [[ ${usable} -lt ${needed} ]]; then
+    if [[ "$(cfg_get network.plugin_mode)" == "overlay" ]]; then
+      check_fail "network.aks_subnet_cidr ${cidr} has ${usable} usable addresses, but up to ${max_nodes} nodes (the autoscalers' maximum plus upgrade surge) need one each. Use a bigger range or lower the node pool maximums."
+    else
+      check_fail "network.aks_subnet_cidr ${cidr} has ${usable} usable addresses, but up to ${max_nodes} nodes (the autoscalers' maximum plus upgrade surge) need ${needed} -- 31 each with classic Azure CNI. Use a bigger range, lower the node pool maximums, or set network.plugin_mode = \"overlay\" (one address per node)."
+    fi
+  fi
 }
 
 # Azure writes the server's record into the client's zone but doesn't link it
@@ -430,8 +928,16 @@ check_key_vault_certificate() {
 }
 
 if command -v az >/dev/null 2>&1 && az account show --subscription "$(cfg_get subscription_id)" >/dev/null 2>&1; then
+  check_login
   check_names
+  check_postgres_name
   check_resource_group
+  check_roles
+  check_app_registration
+  check_providers
+  check_zones
+  check_quota
+  check_policy
   if [[ -n "$(cfg_get network.vnet_id)" ]]; then
     check_network
   fi
@@ -444,7 +950,7 @@ fi
 
 case "${TLS_SOURCE}" in
   letsencrypt)
-    echo "  ✓ TLS: Let's Encrypt issues and renews the certificate for *.${DNS_ZONE}"
+    check_ok "TLS: Let's Encrypt issues and renews the certificate for *.${DNS_ZONE}"
     ;;
   file)
     CERT_FILE=$(cfg_path tls.cert_file)
@@ -462,8 +968,13 @@ case "${TLS_SOURCE}" in
     ;;
 esac
 
+case ${CHECK_WARNINGS} in
+  0) WARNINGS="" ;;
+  1) WARNINGS=" 1 warning (⚠) to read." ;;
+  *) WARNINGS=" ${CHECK_WARNINGS} warnings (⚠) to read." ;;
+esac
 if [[ ${CHECK_FAILURES} -gt 0 ]]; then
-  echo "✗ Preflight failed -- fix the ✗ above and run again. Nothing was created."
+  echo "${C_RED}✗ Preflight failed: ${CHECK_FAILURES} to fix (✗), ${CHECK_PASSED} OK.${WARNINGS} Fix them and run again. Nothing was created.${C_OFF}"
   exit 1
 fi
-echo "✓ Preflight passed."
+echo "${C_GREEN}✓ Preflight passed: ${CHECK_PASSED} checks OK.${C_OFF}${WARNINGS}"

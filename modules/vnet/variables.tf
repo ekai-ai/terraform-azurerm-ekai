@@ -45,11 +45,13 @@ variable "tags" {
 }
 
 variable "existing" {
-  description = "The client's own VNet and the two subnets to use (the root variable network). Null: create the VNet from the CIDRs above."
+  description = "The client's own VNet (the root variable network) and either the two subnets to use, or the ranges of two subnets to create in it. Null: create the VNet from the CIDRs above."
   type = object({
-    vnet_id            = string
-    aks_subnet_id      = string
-    postgres_subnet_id = string
+    vnet_id              = string
+    aks_subnet_id        = optional(string)
+    postgres_subnet_id   = optional(string)
+    aks_subnet_cidr      = optional(string)
+    postgres_subnet_cidr = optional(string)
   })
   default = null
 }

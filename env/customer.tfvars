@@ -65,11 +65,12 @@ vm_size = "Standard_D2as_v5"
 # zones defaults to ["1", "2", "3"] (all node pools spread across all three)
 # -- not every Azure region (or every individual subscription within a
 # region that otherwise supports zones) has capacity for a given VM size in
-# all three zones. Verify the target region/subscription does before
-# applying (an unsupported zone fails the apply outright, see
-# Troubleshooting); set zones = ["1"] (or whichever single zone is
-# available) if it doesn't -- confirmed live on a capacity-constrained
+# all three zones. preflight.sh checks this before anything is created (an
+# unsupported zone fails the apply outright, see Troubleshooting); set
+# zones = ["1"] (or whichever single zone is available) and
+# enable_ha = false if it doesn't -- confirmed live on a capacity-constrained
 # subscription where this affected every VM size tried, not just one.
+# PostgreSQL's primary goes in the first zone, its HA standby in the next.
 
 system_node_pool_min_count = 1
 system_node_pool_max_count = 3

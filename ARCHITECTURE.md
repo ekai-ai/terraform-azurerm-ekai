@@ -126,7 +126,7 @@ env/
 scripts/
   self-deploy.sh            # resource-provider registration + SP setup + both terraform applies, guided
   self-deploy-destroy.sh     # both terraform destroys + optional cleanup
-  preflight.sh               # read-only settings + certificate checks, run first by self-deploy.sh
+  preflight.sh               # read-only checks (settings, login, roles, Entra app, providers, zones, quota, policy, network, certificate), run first by self-deploy.sh
   init-state-backend.sh      # creates the Terraform state storage account + both backend configs
   lib/config.sh              # reads env/<name>.tfvars(.json) through `terraform console`: defaults and validations included
   lib/checks.sh              # the ✓ / ⚠ / ✗ lines preflight.sh and self-deploy.sh print
@@ -134,6 +134,9 @@ scripts/
   lib/plan.sh                # what a saved plan would destroy that can't be put back; self-deploy.sh stops on it
   lib/azure.sh               # role grants, custom roles, the resource group's mode; shared by the scripts
   lib/net.sh                 # IPv4 range overlap, for preflight.sh's network checks
+  lib/zones.sh               # the zones the subscription can use per VM size / PostgreSQL SKU; the fix self-deploy.sh offers
+  lib/quota.sh               # vCPU quota the node pools need, per VM family and in total
+  lib/policy.sh              # Azure Policy assignments whose deny effect may hit what the deploy creates
 tests/              # `terraform test` -- every tls.source and the network settings, with mocked providers
 ```
 
@@ -175,10 +178,14 @@ ESO's role assignment like any other resource. See
 
 ## Your own VNet
 
-With `var.network.vnet_id` set, `modules/vnet` creates nothing: every
-resource in it is counted on `existing == null` (`moved.tf` keeps existing
-installs' addresses), and data sources read the client's VNet and the two
-subnets instead. Its outputs are the same either way, so `modules/aks` and
+With `var.network.vnet_id` set, `modules/vnet` creates no VNet: every
+resource of its own VNet is counted on `existing == null` (`moved.tf` keeps
+existing installs' addresses), and a data source reads the client's VNet
+instead. With `aks_subnet_id`/`postgres_subnet_id` data sources read two of
+its subnets; with `aks_subnet_cidr`/`postgres_subnet_cidr` it creates two
+there (`client_aks`, `client_postgres`, in the VNet's resource group, with a
+precondition that each range is inside the VNet), which destroy removes
+with the env. Its outputs are the same every way, so `modules/aks` and
 `modules/postgresql_server` don't need to know which it is. The database's
 private DNS zone is linked to whichever VNet it is.
 
@@ -199,17 +206,21 @@ VNet this repo creates, the cluster keeps its system-assigned identity.
 What's checked, and where:
 
 - variable validations: well-formed IDs, both subnets in the VNet and
-  different, the VNet in `subscription_id`, `dns_service_ip` inside
+  different — or two ranges that are network addresses, don't overlap, and
+  PostgreSQL's a /28 or bigger, never a mix —, the VNet in `subscription_id`, `dns_service_ip` inside
   `service_cidr`, an overlay `pod_cidr` apart from `service_cidr`.
-- `modules/vnet`: the VNet is in `region` (postcondition); a warning for
-  custom DNS servers (`check`).
+- `modules/vnet`: the VNet is in `region` (postcondition); created subnets'
+  ranges inside the VNet (preconditions); a warning for custom DNS servers
+  (`check`).
 - `modules/aks` preconditions: the service and pod ranges against the VNet's
   address space and the ranges AKS reserves; the client's subnet against the
   node pools' maximum plus upgrade surge, 31 addresses per node with classic
   Azure CNI.
 - `scripts/preflight.sh`, before anything is created: the same ranges and
   sizes, plus what Terraform can't see — free addresses, delegations, a
-  network security group or default route on the AKS subnet, peered ranges.
+  network security group or default route on the AKS subnet, peered ranges;
+  for created subnets, that their ranges overlap no existing subnet (and on
+  a re-run, that they still match the subnets created).
 
 Changing the plugin mode or the ranges later replaces the cluster, which
 `lib/plan.sh` stops; they're settings for a new install.
@@ -290,7 +301,12 @@ otherwise permissive.
   node counts don't fit. Both fail the apply with a clear Azure error
   (`AvailabilityZoneNotSupported`, `InsufficientVCPUQuota`) rather than
   silently degrading — see the README's Troubleshooting section for the
-  tfvars knobs to adjust.
+  tfvars knobs to adjust. `preflight.sh` checks `zones` against the
+  subscription's SKU restrictions for both VM sizes and the PostgreSQL SKU
+  first, and `self-deploy.sh` offers the fix on a new install. PostgreSQL's
+  primary goes in the first of `zones` and its HA standby in the next one
+  (`["1", "2", "3"]` gives `1` and `2`, as before). Both are set when the
+  server is created: changing `zones` later doesn't move them.
 - **A freshly-created AKS control plane can briefly reject heavy calls**
   even after `azurerm_kubernetes_cluster` reports `Succeeded` — Helm's
   pre-install OpenAPI schema discovery is a common trigger. Worked around
@@ -347,11 +363,11 @@ files identically.
 |---|---|---|
 | `vnet_cidr` | `"10.0.0.0/16"` | CIDR of the VNet this repo creates — unused with `network.vnet_id` |
 | `pub_sub_1_a_cidr` / `pri_sub_1_cidr` / `pri_sub_2_cidr` / `pri_sub_3_cidr` | `/24`, three `/22`s | Public + 3 private subnet CIDRs (AKS in `pri_sub_1`, PostgreSQL in `pri_sub_2`) — unused with `network.vnet_id` |
-| `network` | `{}` → a VNet from `vnet_cidr`, Azure CNI | `vnet_id` / `aks_subnet_id` / `postgres_subnet_id`: your own VNet and two of its subnets, all three or none. `postgres_private_dns_zone_id` (with `vnet_id`): your own private DNS zone for the database. `plugin_mode` (`""` Azure CNI, `"overlay"`), `pod_cidr` (`"10.244.0.0/16"`, overlay only), `service_cidr` (`"10.1.0.0/16"`), `dns_service_ip` (`"10.1.0.10"`). New installs only — see [Your own VNet](#your-own-vnet) |
+| `network` | `{}` → a VNet from `vnet_cidr`, Azure CNI | `vnet_id` with `aks_subnet_id` / `postgres_subnet_id` (two of its subnets) or `aks_subnet_cidr` / `postgres_subnet_cidr` (two subnets created in it). `postgres_private_dns_zone_id` (with `vnet_id`): your own private DNS zone for the database. `plugin_mode` (`""` Azure CNI, `"overlay"`), `pod_cidr` (`"10.244.0.0/16"`, overlay only), `service_cidr` (`"10.1.0.0/16"`), `dns_service_ip` (`"10.1.0.10"`). New installs only — see [Your own VNet](#your-own-vnet) |
 | `cluster_name` | `null` → `"ekai-saas-aks-<env_name>"` | AKS cluster name |
 | `cluster_version` | `null` → AKS's default version at creation | Kubernetes version — later changes are ignored, upgrade AKS itself |
 | `sku_tier` | `"Standard"` | AKS pricing tier — `Free` has no uptime SLA |
-| `zones` | `["1", "2", "3"]` | Availability zones for both node pools — not every region/subscription supports all three, see Troubleshooting in the README |
+| `zones` | `["1", "2", "3"]` | Availability zones for both node pools; PostgreSQL's primary takes the first, its standby the next — not every region/subscription supports all three, `preflight.sh` checks them |
 | `vm_size` | `"Standard_D2as_v5"` | System node pool VM size |
 | `system_node_pool_min_count` / `max_count` | `1` / `3` | System node pool autoscaling range |
 | `app_vm_size` | `"Standard_D4as_v5"` | App (user) node pool VM size — needs enough CPU/memory for the whole app stack |
@@ -367,7 +383,7 @@ files identically.
 | `postgresql_version` | `"15"` | PostgreSQL major version |
 | `postgres_flexible_server_sku_name` | `"GP_Standard_D2s_v3"` | Must be General Purpose/Memory Optimized for `enable_ha` to be offered at all — Burstable tiers don't support zone-redundant HA |
 | `postgres_flexible_server_storage_mb` | `65536` | Allocated storage, MB |
-| `enable_ha` | `true` | Zone-redundant standby — roughly doubles cost; needs 2+ available zones |
+| `enable_ha` | `true` | Zone-redundant standby — roughly doubles cost; needs 2+ zones (rejected with a single zone) |
 | `geo_redundant_backup_enabled` | `true` | Cross-region backup copy — roughly doubles backup storage cost |
 
 ### Platform submodule (ingress, cert-manager, ESO, Redis, Neo4j, ArgoCD)

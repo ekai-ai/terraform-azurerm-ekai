@@ -46,6 +46,12 @@ locals {
 }
 
 resource "kubernetes_cron_job_v1" "ecr_mirror" {
+  # Created after the first copy finishes, so that its first run does not
+  # import the same images at the same time and use up the public.ecr.aws
+  # limit twice (concurrency_policy only stops runs of this CronJob from
+  # overlapping).
+  depends_on = [kubernetes_job_v1.first_copy]
+
   metadata {
     name      = "ecr-mirror"
     namespace = kubernetes_namespace.ecr_mirror.metadata[0].name
@@ -61,6 +67,10 @@ resource "kubernetes_cron_job_v1" "ecr_mirror" {
       metadata {}
       spec {
         backoff_limit = 1
+        # Forbid skips every later run while one still runs, so a run that
+        # hangs must end. 3 hours is less than the default 4-hour schedule and
+        # leaves room for throttled imports.
+        active_deadline_seconds = 10800
 
         template {
           metadata {
@@ -169,8 +179,11 @@ resource "kubernetes_job_v1" "first_copy" {
 
   wait_for_completion = true
 
+  # The first copy imports every image and chart version. public.ecr.aws
+  # throttles the ACR's imports, and one image took 13 minutes on a real
+  # ACR, so give it an hour.
   timeouts {
-    create = "20m"
+    create = "60m"
   }
 
   lifecycle {

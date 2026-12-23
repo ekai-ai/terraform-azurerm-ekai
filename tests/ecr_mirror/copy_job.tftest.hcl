@@ -34,6 +34,11 @@ run "copy_job" {
   }
 
   assert {
+    condition     = tonumber(kubernetes_cron_job_v1.ecr_mirror.spec[0].job_template[0].spec[0].active_deadline_seconds) < 4 * 3600
+    error_message = "A copy that hangs must end before the next default run, or it blocks every later one."
+  }
+
+  assert {
     condition     = kubernetes_service_account.ecr_mirror.metadata[0].annotations["azure.workload.identity/client-id"] == "00000000-0000-0000-0000-00000000000f"
     error_message = "The ServiceAccount must carry the managed identity's client ID."
   }

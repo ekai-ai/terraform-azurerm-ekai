@@ -450,12 +450,13 @@ variable "ecr_mirror" {
     Copy Ekai's public ECR registry (source) into the ACR, under
     ekai-<env_name>-mirror/. On by default. When enabled, a CronJob in the
     cluster copies it on schedule (a cron expression, in UTC) with
-    `az acr import`: the app images at each tag in image_tags, and every
-    ekai-saas chart version. The pods, ArgoCD (the chart) and ArgoCD Image
-    Updater then pull from the ACR instead of public.ecr.aws. image_tags
-    must include "latest", and cicd's image_tag must be one of them. The first
-    apply waits for one copy to finish. source must be a public ECR
-    registry alias (public.ecr.aws/<alias>), read without credentials.
+    `az acr import`: the app images at each tag in image_tags (again when
+    the tag moves upstream), and every ekai-saas chart version. The pods,
+    ArgoCD (the chart) and ArgoCD Image Updater then pull from the ACR
+    instead of public.ecr.aws. image_tags must include "latest", and cicd's
+    image_tag must be one of them. The first apply waits for one copy to
+    finish. source must be a public ECR registry alias
+    (public.ecr.aws/<alias>), read without credentials.
   EOT
   type = object({
     enabled    = optional(bool, true)

@@ -14,7 +14,7 @@ variable "schedule" {
 }
 
 variable "image_tags" {
-  description = "Image tags to copy again on every run, for every image repository."
+  description = "Image tags to check on every run, for every image repository. A tag is copied again when its digest changed upstream."
   type        = list(string)
 }
 

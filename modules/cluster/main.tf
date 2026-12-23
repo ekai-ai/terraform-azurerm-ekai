@@ -166,3 +166,126 @@ locals {
   acr_name         = var.create_acr ? module.acr[0].name : data.azurerm_container_registry.existing[0].name
   acr_login_server = var.create_acr ? module.acr[0].login_server : data.azurerm_container_registry.existing[0].login_server
 }
+
+# ── ECR mirror (ecr_mirror.enabled only) ─────────────────────────────────────
+# A copy of Ekai's public ECR registry in the ACR, under
+# ekai-<env_name>-mirror/. modules/ecr_mirror (from the platform submodule)
+# runs a CronJob that copies it with `az acr import`, a copy that the ACR
+# does server-side: every app image tag in ecr_mirror.image_tags again on
+# each run (they move, as `latest` does), and every chart version that the
+# ACR does not have yet.
+#
+# Not an ACR artifact cache rule: the cache only lists the tags that it
+# already holds and does not pick up new ones, so ArgoCD's
+# helm_chart_version = "*" would never see a new chart release. Azure also
+# does not document whether a cached `latest` is refreshed when the tag
+# moves.
+#
+# The prefix carries env_name because an existing ACR (create_acr = false)
+# can serve several environments.
+locals {
+  ecr_mirror_prefix = "ekai-${var.env_name}-mirror"
+
+  # Paths under ecr_mirror.source. The images are the ones Image Updater
+  # watches: keep them in step with modules/microservices_CD's
+  # image_updater_images.
+  ecr_mirror_image_repositories = [
+    "ekai/ekai-backend",
+    "ekai/ekai-frontend",
+    "ekai/ekai-erd",
+    "ekai/ekai-document-worker",
+    "ekai/ekai-profile-worker",
+  ]
+  ecr_mirror_chart_repositories = ["ekai-helm/ekai-saas"]
+}
+
+# Identity of the copy job (workload identity, like ESO's).
+resource "azurerm_user_assigned_identity" "ecr_mirror" {
+  count               = var.ecr_mirror.enabled ? 1 : 0
+  name                = "${var.env_name}-ecr-mirror-uami"
+  resource_group_name = var.resource_group_name
+  location            = var.region
+  tags                = local.common_tags
+}
+
+resource "azurerm_federated_identity_credential" "ecr_mirror" {
+  count               = var.ecr_mirror.enabled ? 1 : 0
+  name                = "ecr-mirror-aks-${var.env_name}"
+  resource_group_name = var.resource_group_name
+  parent_id           = azurerm_user_assigned_identity.ecr_mirror[0].id
+
+  audience = ["api://AzureADTokenExchange"]
+  issuer   = module.aks.oidc_issuer_url
+  subject  = "system:serviceaccount:${local.ecr_mirror_namespace}:${local.ecr_mirror_service_account}"
+}
+
+locals {
+  # Must match modules/ecr_mirror's namespace and ServiceAccount.
+  ecr_mirror_namespace       = "ecr-mirror"
+  ecr_mirror_service_account = "ecr-mirror"
+}
+
+# The narrowest built-in role for `az acr import`: import, plus reading
+# repositories and tags (to find the chart versions still missing). It
+# cannot push or delete, and it covers the whole registry, because it does
+# not support repository-scoped ABAC conditions.
+resource "azurerm_role_assignment" "ecr_mirror_importer" {
+  count                            = var.ecr_mirror.enabled ? 1 : 0
+  scope                            = local.acr_id
+  role_definition_name             = "Container Registry Data Importer and Data Reader"
+  principal_id                     = azurerm_user_assigned_identity.ecr_mirror[0].principal_id
+  skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "ecr_mirror_kubelet_pull" {
+  count                            = var.ecr_mirror.enabled && !var.create_acr ? 1 : 0
+  scope                            = local.acr_id
+  role_definition_name             = "AcrPull"
+  principal_id                     = module.aks.kubelet_identity_object_id
+  skip_service_principal_aad_check = true
+}
+
+resource "time_sleep" "ecr_mirror_propagation" {
+  count           = var.ecr_mirror.enabled ? 1 : 0
+  create_duration = "120s"
+
+  depends_on = [
+    azurerm_federated_identity_credential.ecr_mirror,
+    azurerm_role_assignment.ecr_mirror_importer,
+    azurerm_role_assignment.ecr_mirror_kubelet_pull,
+  ]
+}
+
+# ArgoCD (the chart) and Image Updater (the images) cannot use the kubelet's
+# AcrPull, so they share an ACR token that can only read the mirrored
+# repositories. cicd passes it on.
+resource "azurerm_container_registry_scope_map" "ecr_mirror_pull" {
+  count                   = var.ecr_mirror.enabled ? 1 : 0
+  name                    = substr("ekai-${var.env_name}-mirror-pull", 0, 50)
+  container_registry_name = local.acr_name
+  resource_group_name     = var.resource_group_name
+  actions = flatten([
+    for repo in concat(local.ecr_mirror_image_repositories, local.ecr_mirror_chart_repositories) : [
+      "repositories/${local.ecr_mirror_prefix}/${repo}/content/read",
+      "repositories/${local.ecr_mirror_prefix}/${repo}/metadata/read",
+    ]
+  ])
+}
+
+resource "azurerm_container_registry_token" "ecr_mirror_pull" {
+  count                   = var.ecr_mirror.enabled ? 1 : 0
+  name                    = substr("ekai-${var.env_name}-mirror-pull", 0, 50)
+  container_registry_name = local.acr_name
+  resource_group_name     = var.resource_group_name
+  scope_map_id            = azurerm_container_registry_scope_map.ecr_mirror_pull[0].id
+}
+
+# No expiry: nothing rotates this password, and an expired one silently stops
+# ArgoCD and Image Updater. Re-create it with `terraform apply -replace` to
+# rotate.
+resource "azurerm_container_registry_token_password" "ecr_mirror_pull" {
+  count                       = var.ecr_mirror.enabled ? 1 : 0
+  container_registry_token_id = azurerm_container_registry_token.ecr_mirror_pull[0].id
+
+  password1 {}
+}

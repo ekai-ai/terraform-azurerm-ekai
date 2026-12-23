@@ -73,6 +73,7 @@ module "cluster" {
   cert_manager_enabled                = var.tls.source == "letsencrypt"
   create_acr                          = var.create_acr
   existing_acr_name                   = var.existing_acr_name
+  ecr_mirror                          = var.ecr_mirror
   tags                                = var.tags
 }
 
@@ -126,4 +127,6 @@ module "platform" {
   backend_db_username         = module.cluster.backend_db_username
   backend_db_password         = module.cluster.backend_db_password
   backend_db_name             = module.cluster.backend_db_name
+  ecr_mirror                  = var.ecr_mirror
+  ecr_mirror_job              = module.cluster.ecr_mirror_job
 }

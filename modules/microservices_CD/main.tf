@@ -21,19 +21,60 @@ locals {
     profile-worker  = "erd.profileWorker"
   }
 
+  # Image Updater writes the registry it watches into each
+  # <service>.image.repository, so with the ECR mirror on it has to watch the
+  # mirror, or it points the pods back at public.ecr.aws. The modules/cluster
+  # token it signs in with can read only these repositories.
+  image_updater_registry = coalesce(var.image_updater_registry, "public.ecr.aws/s7m9t1b0")
+
+  # Decided on the username alone: the password is sensitive, and Terraform
+  # refuses a sensitive value in count.
+  image_updater_pull_secret = var.source_type == "helm" && var.image_updater_pull_username != null
+
   image_updater_annotations = var.source_type != "helm" ? {} : merge(
     {
-      "argocd-image-updater.argoproj.io/image-list"        = join(",", [for alias, path in local.image_updater_images : "${alias}=public.ecr.aws/s7m9t1b0/ekai/ekai-${alias}:latest"])
+      "argocd-image-updater.argoproj.io/image-list"        = join(",", [for alias, path in local.image_updater_images : "${alias}=${local.image_updater_registry}/ekai/ekai-${alias}:latest"])
       "argocd-image-updater.argoproj.io/write-back-method" = "argocd"
     },
     merge([
-      for alias, path in local.image_updater_images : {
-        "argocd-image-updater.argoproj.io/${alias}.update-strategy" = "digest"
-        "argocd-image-updater.argoproj.io/${alias}.helm.image-name" = "${path}.image.repository"
-        "argocd-image-updater.argoproj.io/${alias}.helm.image-tag"  = "${path}.image.tag"
-      }
+      for alias, path in local.image_updater_images : merge(
+        {
+          "argocd-image-updater.argoproj.io/${alias}.update-strategy" = "digest"
+          "argocd-image-updater.argoproj.io/${alias}.helm.image-name" = "${path}.image.repository"
+          "argocd-image-updater.argoproj.io/${alias}.helm.image-tag"  = "${path}.image.tag"
+        },
+        local.image_updater_pull_secret ? {
+          "argocd-image-updater.argoproj.io/${alias}.pull-secret" = "pullsecret:argocd/${kubernetes_secret.image_updater_pull[0].metadata[0].name}"
+        } : {}
+      )
     ]...)
   )
+}
+
+# Pull secret Image Updater reads the private registry's digests with (the
+# ECR mirror's ACR token). Image Updater runs in the argocd namespace and can
+# read secrets only there.
+resource "kubernetes_secret" "image_updater_pull" {
+  count = local.image_updater_pull_secret ? 1 : 0
+
+  metadata {
+    name      = "ekai-image-updater-pull"
+    namespace = "argocd"
+  }
+
+  type = "kubernetes.io/dockerconfigjson"
+
+  data = {
+    ".dockerconfigjson" = jsonencode({
+      auths = {
+        (split("/", local.image_updater_registry)[0]) = {
+          username = var.image_updater_pull_username
+          password = var.image_updater_pull_password
+          auth     = base64encode("${var.image_updater_pull_username}:${var.image_updater_pull_password}")
+        }
+      }
+    })
+  }
 }
 
 # Use Terraform argocd_repository_credentials to tell ArgoCD to use this repo
@@ -56,6 +97,8 @@ resource "argocd_repository" "helm_chart_repo" {
   type       = "helm"
   name       = var.helm_chart_name
   enable_oci = true
+  username   = var.helm_repo_username
+  password   = var.helm_repo_password
 
   lifecycle {
     precondition {

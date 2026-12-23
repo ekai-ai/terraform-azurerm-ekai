@@ -104,6 +104,27 @@ output "acr_login_server" {
   value = module.cluster.acr_login_server
 }
 
+output "ecr_mirror_base_url" {
+  description = "Registry base URL of the ECR mirror in the ACR (ecr_mirror.enabled only, null otherwise). Read by ./cicd/, which then pulls the app images from it."
+  value       = module.cluster.ecr_mirror_base_url
+}
+
+output "ecr_mirror_pull_username" {
+  description = "Pull-only ACR token name for the ECR mirror (ecr_mirror.enabled only). Read by ./cicd/ for ArgoCD Image Updater."
+  value       = module.cluster.ecr_mirror_pull_username
+}
+
+output "ecr_mirror_pull_password" {
+  description = "Pull-only ACR token password for the ECR mirror (ecr_mirror.enabled only). Read by ./cicd/ for ArgoCD Image Updater."
+  value       = module.cluster.ecr_mirror_pull_password
+  sensitive   = true
+}
+
+output "ecr_mirror_settings" {
+  description = "The ECR mirror's source registry and copied image tags (ecr_mirror.enabled only, null otherwise). Read by ./cicd/ to check its own registry and image_tag settings against the mirror."
+  value       = var.ecr_mirror.enabled ? { source = var.ecr_mirror.source, image_tags = var.ecr_mirror.image_tags } : null
+}
+
 output "cluster_secret_store_name" {
   description = "ClusterSecretStore name. Read by ./cicd/'s ExternalSecret resource."
   value       = module.platform.cluster_secret_store_name

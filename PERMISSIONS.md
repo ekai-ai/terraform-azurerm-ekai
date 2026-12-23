@@ -58,7 +58,9 @@ Policy turns keys off), and Owner doesn't include data roles.
 
 `Owner`, not `Contributor`, because this repo's own Terraform creates
 `azurerm_role_assignment` resources (Key Vault RBAC, ACR AcrPull, DNS Zone
-Contributor, the ESO/cert-manager managed identities' Key Vault role, ...) —
+Contributor, the ESO/cert-manager managed identities' Key Vault role, the
+`ecr_mirror` copy job's "Container Registry Data Importer and Data Reader"
+role on the ACR, ...) —
 `Contributor` alone cannot create or modify role assignments. No Entra ID
 directory role: ESO's and cert-manager's workload identities are plain
 user-assigned managed identities (`modules/key_vault`, `modules/cluster`),
@@ -91,12 +93,13 @@ Ekai deployer (<env>)                     # custom role, scope: the resource gro
   Microsoft.Insights/diagnosticSettings/*
 Role Based Access Control Administrator   # scope: the resource group
   condition: may only assign or remove Key Vault Secrets User, Key Vault
-  Secrets Officer, Network Contributor, DNS Zone Contributor and AcrPull
+  Secrets Officer, Network Contributor, DNS Zone Contributor, AcrPull and
+  Container Registry Data Importer and Data Reader
 Storage Blob Data Contributor             # the Terraform state storage account only, as above
 ```
 
 Each line is a resource type the Terraform applies create, managed whole —
-the way Azure's built-in roles are written. The five roles are every role
+the way Azure's built-in roles are written. The six roles are every role
 Terraform assigns. What this can't do is tell Ekai's resources from yours:
 the deployer could also change or delete another Key Vault, database or
 VNet in the same group. `preflight.sh` lists any such resources before the

@@ -47,7 +47,8 @@ tables below apply to that one firewall, not just the cluster's.
 | `AzureCloud.<region>` (service tag) | UDP 1194, TCP 9000 | Node ↔ control plane tunnel |
 | any (`*`) | UDP 123 | NTP |
 | `quay.io`, `ghcr.io`, `registry.k8s.io`, `docker.io` | HTTPS 443 | Container images for ArgoCD/cert-manager, Reflector/External Secrets/Reloader, nginx-ingress, and Redis/Neo4j respectively |
-| `public.ecr.aws` | HTTPS 443 | The `ekai-saas` Helm chart + every app image |
+| `public.ecr.aws` | HTTPS 443 | The `ekai-saas` Helm chart + every app image (with `ecr_mirror` on: the list of chart versions and the image digests only) |
+| `<your ACR>.azurecr.io`, `*.blob.core.windows.net` (or `<your ACR>.<region>.data.azurecr.io` with dedicated data endpoints) | HTTPS 443 | The chart and every app image (`ecr_mirror` on only) |
 | `licensing.ekai.ai` | HTTPS 443 | Backend pod's own runtime license checks (not just the installer) |
 | `acme-v02.api.letsencrypt.org` | HTTPS 443 | cert-manager's wildcard cert issuance (Let's Encrypt only) |
 | `<your vault>.vault.azure.net` | HTTPS 443 | Reading your certificate (`tls.source = "key_vault"` only) |
@@ -89,6 +90,7 @@ deploy:
 | `acme_email` | Email for Let's Encrypt certificate notifications — cert-manager's ACME account registration fails without a real one. Not needed with your own certificate |
 | `tls` | Where the TLS certificate comes from — Let's Encrypt unless you set it, see below |
 | `network` | Your own VNet instead of a new one, and the cluster's internal address ranges — see below |
+| `ecr_mirror` | Mirror Ekai's public image registry into your ACR — on by default, see below |
 
 ### TLS certificate
 
@@ -270,6 +272,39 @@ group when `self-deploy.sh` created it for this environment, listing
 anything still in it, or when nothing but the Terraform state storage account
 is left in it. Otherwise only the state storage account is deleted.
 
+### Image mirror in your ACR
+
+By default the cluster pulls the `ekai-saas` Helm chart and the Ekai app
+images from your own Azure Container Registry (ACR), which mirrors Ekai's
+public registry, `public.ecr.aws/s7m9t1b0`. A job in the cluster copies the
+registry into your ACR, under
+`<your ACR>.azurecr.io/ekai-<env_name>-mirror/`. It runs every 4 hours
+(`schedule`, a cron expression in UTC). Each run copies a `latest` app
+image again when its digest on `public.ecr.aws` changed (`image_tags`), and
+every chart version that your ACR does not have yet. The ACR fetches the
+copies itself with `az acr import`. The first `self-deploy.sh` run waits for
+one copy to finish. This can take up to an hour, because `public.ecr.aws`
+limits how fast the ACR can fetch.
+
+ArgoCD then installs the chart from your ACR, and ArgoCD Image Updater, which
+deploys each new `latest` image, watches your ACR. Both sign in with an ACR
+token that can only read the Ekai chart and images. A new Ekai release
+reaches the cluster after the next copy, so up to 4 hours later than
+without the mirror.
+
+With the mirror on, the cluster must be able to reach your ACR (see Network
+Requirements). It still needs `public.ecr.aws`, but only to list the chart
+versions and read the image digests. Your ACR must be able to reach
+`public.ecr.aws` itself.
+
+To pull directly from `public.ecr.aws` instead, turn the mirror off:
+
+```hcl
+ecr_mirror = {
+  enabled = false
+}
+```
+
 Full reference (every variable, every default): [ARCHITECTURE.md](https://github.com/ekai-ai/terraform-azurerm-ekai/blob/main/ARCHITECTURE.md),
 `variables.tf` and `cicd/variables.tf`.
 
@@ -339,6 +374,24 @@ that last part by hand: in the Key Vault secret named by the `secrets_name`
 output, delete `MINIO_ENDPOINT_URL`, `MINIO_ACCESS_KEY`,
 `MINIO_SECRET_ACCESS_KEY` and `EKAI_BUCKET`, and set `USE_MINIO` to `"false"`.
 Non-self-service installs need nothing: every apply rewrites those keys.
+
+## Upgrading an install from before the image mirror
+
+The image mirror is on by default, so the next `./scripts/self-deploy.sh <name>`
+moves an existing install to it:
+
+- The run waits until the first copy into your ACR finishes. This can take up
+  to an hour.
+- The app pods restart, because their images then come from your ACR.
+- The cluster needs HTTPS access to `<your ACR>.azurecr.io` and
+  `*.blob.core.windows.net`. If your firewall restricts egress, allow both
+  before you upgrade. Without them the pods cannot pull their images.
+
+If you set `existing_image_registry_base_url` or `helm_chart_repo_url` to a
+registry of your own, the run stops with an error while the mirror is on.
+
+To keep an install on its current registry, set `ecr_mirror = { enabled = false }`
+in its settings file before you upgrade.
 
 ## Tearing down
 

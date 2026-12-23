@@ -48,6 +48,18 @@ override_module {
     acr_id                      = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/ekai-saas-acme/providers/Microsoft.ContainerRegistry/registries/ekaiacme"
     acr_name                    = "ekaiacme"
     acr_login_server            = "ekaiacme.azurecr.io"
+    ecr_mirror_base_url         = "ekaiacme.azurecr.io/ekai-acme-mirror"
+    ecr_mirror_pull_username    = "ekai-acme-mirror-pull"
+    ecr_mirror_pull_password    = "test-password"
+    ecr_mirror_job = {
+      acr_name           = "ekaiacme"
+      prefix             = "ekai-acme-mirror"
+      client_id          = "00000000-0000-0000-0000-00000000000f"
+      namespace          = "ecr-mirror"
+      service_account    = "ecr-mirror"
+      image_repositories = ["ekai/ekai-backend"]
+      chart_repositories = ["ekai-helm/ekai-saas"]
+    }
   }
 }
 

@@ -40,6 +40,13 @@ jobs:
           terraform_version: ${{ matrix.terraform }}
       - run: terraform init -backend=false -input=false
       - run: terraform test
+      # tests/ecr_mirror: the ECR mirror's copy job, and Image Updater and the
+      # chart repository with and without the mirror, with mocked providers.
+      # Its own directory: its run blocks test a submodule, and Terraform then
+      # rejects kubectl and argocd mock providers that root-module tests next
+      # to it would declare.
+      - run: terraform init -backend=false -input=false -test-directory=tests/ecr_mirror
+      - run: terraform test -test-directory=tests/ecr_mirror
 
   terraform-fmt:
     runs-on: ubuntu-latest
@@ -55,9 +62,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          for f in scripts/*.sh scripts/lib/*.sh; do bash -n "$f"; done
+          for f in scripts/*.sh scripts/lib/*.sh modules/ecr_mirror/*.sh; do bash -n "$f"; done
       # Preinstalled on GitHub's Ubuntu runners.
-      - run: shellcheck -x -S warning scripts/*.sh scripts/lib/*.sh
+      - run: shellcheck -x -S warning scripts/*.sh scripts/lib/*.sh modules/ecr_mirror/*.sh
+      # modules/ecr_mirror's copy script against a fake `az`.
+      - run: bash tests/ecr_mirror/mirror_test.sh
 
   tflint:
     runs-on: ubuntu-latest
